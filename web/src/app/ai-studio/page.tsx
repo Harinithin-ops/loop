@@ -39,7 +39,7 @@ export default function AiStudio() {
     setIsGeneratingCaption(true);
 
     try {
-      const res = await fetch("/api/ai/caption", {
+      const res = await fetch("/api/ai/caption/", {
         method: "POST",
         headers: { "Content-Type": "application/json" },
         body: JSON.stringify({ topic: captionInput, tone: captionTone }),
@@ -76,7 +76,7 @@ export default function AiStudio() {
     }
 
     try {
-      const res = await fetch("/api/ai/toxicity", {
+      const res = await fetch("/api/ai/toxicity/", {
         method: "POST",
         headers: { "Content-Type": "application/json" },
         body: JSON.stringify({ text: val }),
@@ -99,7 +99,7 @@ export default function AiStudio() {
     if (!factInput.trim()) return;
 
     try {
-      const res = await fetch("/api/ai/factcheck", {
+      const res = await fetch("/api/ai/factcheck/", {
         method: "POST",
         headers: { "Content-Type": "application/json" },
         body: JSON.stringify({ text: factInput }),
@@ -122,7 +122,7 @@ export default function AiStudio() {
     if (!translateInput.trim()) return;
 
     try {
-      const res = await fetch("/api/ai/translate", {
+      const res = await fetch("/api/ai/translate/", {
         method: "POST",
         headers: { "Content-Type": "application/json" },
         body: JSON.stringify({ text: translateInput, targetLang: translateLang }),

@@ -20,9 +20,13 @@ export default function HomeFeed() {
   const [loading, setLoading] = useState(true);
   const [loadError, setLoadError] = useState(false);
 
-  // Active Story viewer modal
-  const [activeStory, setActiveStory] = useState<RealStory | null>(null);
+  // Active Story viewer modal — track by index for prev/next navigation
+  const [activeStoryIndex, setActiveStoryIndex] = useState<number | null>(null);
+  const activeStory = activeStoryIndex !== null ? stories[activeStoryIndex] ?? null : null;
   const [storyProgress, setStoryProgress] = useState(0);
+
+  // Swipe-down to close
+  const storyTouchStartY = useRef<number>(0);
 
   // Post edit states
   const [editingPostId, setEditingPostId] = useState<string | null>(null);
@@ -120,14 +124,17 @@ export default function HomeFeed() {
     };
   }, []);
 
-  // Stories progress timer
+  // Stories progress timer — auto-advance to next user's story when done
   useEffect(() => {
-    if (!activeStory) return;
+    if (activeStoryIndex === null) return;
     setStoryProgress(0);
     const interval = setInterval(() => {
       setStoryProgress((prev) => {
         if (prev >= 100) {
-          setActiveStory(null);
+          // Advance to next story, or close if at the end
+          setActiveStoryIndex((idx) =>
+            idx !== null && idx < stories.length - 1 ? idx + 1 : null
+          );
           return 0;
         }
         return prev + 2;
@@ -135,7 +142,7 @@ export default function HomeFeed() {
     }, 100);
 
     return () => clearInterval(interval);
-  }, [activeStory]);
+  }, [activeStoryIndex, stories.length]);
 
   const handleReact = (postId: string, reactionLabel: string) => {
     const postReacs = postReactions[postId] || [];
@@ -219,7 +226,7 @@ export default function HomeFeed() {
             onClick={() => window.dispatchEvent(new Event("loop_open_create_story"))}
             className="flex-shrink-0 flex flex-col items-center gap-2 cursor-pointer group"
           >
-            <div className="w-[72px] h-[72px] rounded-full p-[2px] bg-black border border-primary/30 shadow-[0_0_10px_rgba(107,255,87,0.1)] hover:border-primary hover:shadow-[0_0_15px_rgba(107,255,87,0.3)] transition-all duration-300 flex items-center justify-center">
+            <div className="w-[72px] h-[72px] rounded-full p-[2px] bg-black border border-primary/30 shadow-[0_0_10px_rgba(255,255,255,0.08)] hover:border-primary hover:shadow-[0_0_15px_rgba(255,255,255,0.2)] transition-all duration-300 flex items-center justify-center">
               <div className="w-full h-full rounded-full bg-primary/10 flex items-center justify-center text-primary group-hover:scale-105 transition-transform">
                 <span className="material-symbols-outlined text-[24px]">add</span>
               </div>
@@ -228,10 +235,10 @@ export default function HomeFeed() {
           </div>
 
           {/* Active pulse stories rendering */}
-          {stories.map((story) => (
+          {stories.map((story, idx) => (
             <div
               key={story.id}
-              onClick={() => setActiveStory(story)}
+              onClick={() => setActiveStoryIndex(idx)}
               className="flex-shrink-0 flex flex-col items-center gap-2 cursor-pointer group"
             >
               <div className="story-gradient w-[72px] h-[72px] rounded-full flex items-center justify-center group-hover:scale-105 transition-transform duration-300">
@@ -555,7 +562,7 @@ export default function HomeFeed() {
                             <button
                               key={idx}
                               onClick={() => handleApplyCaption(post.id, suggestion)}
-                              className="px-3 py-1.5 rounded-full bg-primary/10 text-primary border border-primary/30 hover:bg-primary/20 hover:border-primary active:scale-95 transition-all text-[11px] font-semibold tracking-wide font-sans shadow-[0_0_10px_rgba(107,255,87,0.05)]"
+                              className="px-3 py-1.5 rounded-full bg-primary/10 text-primary border border-primary/30 hover:bg-primary/20 hover:border-primary active:scale-95 transition-all text-[11px] font-semibold tracking-wide font-sans shadow-[0_0_10px_rgba(255,255,255,0.04)]"
                             >
                               &ldquo;{suggestion}&rdquo;
                             </button>
@@ -575,14 +582,14 @@ export default function HomeFeed() {
       <button
         onClick={() => setAiAssistantOpen(!aiAssistantOpen)}
         aria-label="Open AI assistant"
-        className="fixed bottom-24 right-6 md:bottom-8 md:right-8 w-14 h-14 bg-primary text-black rounded-full flex items-center justify-center shadow-[0_0_20px_rgba(107,255,87,0.4)] z-50 hover:scale-105 active:scale-95 transition-transform overflow-hidden ai-shimmer"
+        className="fixed bottom-24 right-6 md:bottom-8 md:right-8 w-14 h-14 bg-primary text-black rounded-full flex items-center justify-center shadow-[0_0_20px_rgba(255,255,255,0.3)] z-50 hover:scale-105 active:scale-95 transition-transform overflow-hidden ai-shimmer"
       >
         <span className="material-symbols-outlined text-[28px] font-bold">auto_awesome</span>
       </button>
 
       {/* AI Assistant Chat Drawer */}
       {aiAssistantOpen && (
-        <div className="fixed bottom-[96px] right-4 left-4 md:left-auto md:bottom-28 md:right-8 w-auto md:w-80 h-96 glass-panel border border-primary/20 shadow-[0_15px_40px_rgba(0,0,0,0.8),_0_0_25px_rgba(107,255,87,0.08)] rounded-2xl p-4 z-50 flex flex-col animate-in fade-in slide-in-from-bottom-4 duration-300">
+        <div className="fixed bottom-[96px] right-4 left-4 md:left-auto md:bottom-28 md:right-8 w-auto md:w-80 h-96 glass-panel border border-primary/20 shadow-[0_15px_40px_rgba(0,0,0,0.8),_0_0_25px_rgba(255,255,255,0.06)] rounded-2xl p-4 z-50 flex flex-col animate-in fade-in slide-in-from-bottom-4 duration-300">
           <div className="flex justify-between items-center pb-2.5 border-b border-primary/10">
             <div className="flex items-center gap-2">
               <span className="material-symbols-outlined text-primary text-[20px] animate-pulse">smart_toy</span>
@@ -627,29 +634,45 @@ export default function HomeFeed() {
       )}
 
       {/* Glassmorphic Instagram-style Story Viewer Modal */}
-      {activeStory && (
-        <div className="fixed inset-0 bg-black/95 backdrop-blur-xl flex items-center justify-center z-[200] animate-in fade-in duration-200">
+      {activeStory && activeStoryIndex !== null && (
+        <div
+          className="fixed inset-0 bg-black/95 backdrop-blur-xl flex items-center justify-center z-[200] animate-in fade-in duration-200"
+          onTouchStart={(e) => { storyTouchStartY.current = e.touches[0].clientY; }}
+          onTouchEnd={(e) => {
+            const deltaY = e.changedTouches[0].clientY - storyTouchStartY.current;
+            if (deltaY > 80) setActiveStoryIndex(null); // swipe down > 80px = close
+          }}
+        >
           <div className="w-full max-w-lg h-[90vh] flex flex-col items-center justify-center p-4 relative">
-            
+
             {/* Top Close Button */}
             <button
-              onClick={() => setActiveStory(null)}
+              onClick={() => setActiveStoryIndex(null)}
               className="absolute top-4 right-4 text-white hover:text-primary transition-colors z-35"
             >
               <span className="material-symbols-outlined text-[36px]">close</span>
             </button>
 
             {/* Story Card Container */}
-            <div className="w-full max-w-md bg-[#050505] rounded-3xl border border-primary/25 shadow-[0_0_30px_rgba(107,255,87,0.15)] relative overflow-hidden flex flex-col h-full">
-              
-              {/* Progress Bars */}
+            <div className="w-full max-w-md bg-[#050505] rounded-3xl border border-primary/25 shadow-[0_0_30px_rgba(255,255,255,0.1)] relative overflow-hidden flex flex-col h-full">
+
+              {/* Progress Bars — one per story in the list */}
               <div className="absolute top-4 left-4 right-4 flex gap-1 z-30">
-                <div className="h-1 flex-1 bg-white/20 rounded-full overflow-hidden">
-                  <div
-                    className="h-full bg-primary shadow-[0_0_8px_rgba(107,255,87,0.8)] transition-all duration-100"
-                    style={{ width: `${storyProgress}%` }}
-                  />
-                </div>
+                {stories.map((_, idx) => (
+                  <div key={idx} className="h-1 flex-1 bg-white/20 rounded-full overflow-hidden">
+                    <div
+                      className="h-full bg-primary shadow-[0_0_8px_rgba(255,255,255,0.5)] transition-all duration-100"
+                      style={{
+                        width:
+                          idx < activeStoryIndex
+                            ? "100%"
+                            : idx === activeStoryIndex
+                            ? `${storyProgress}%`
+                            : "0%",
+                      }}
+                    />
+                  </div>
+                ))}
               </div>
 
               {/* Creator Metadata Header */}
@@ -662,7 +685,7 @@ export default function HomeFeed() {
                 <span className="text-white font-bold text-sm tracking-wide drop-shadow-md">
                   {activeStory.userName}
                 </span>
-                
+
                 {currentUser?.id === activeStory.userId && (
                   <button
                     onClick={async (e) => {
@@ -671,7 +694,7 @@ export default function HomeFeed() {
                         const success = await dbService.deleteStory(activeStory.id);
                         if (success) {
                           setStories((prev) => prev.filter((s) => s.id !== activeStory.id));
-                          setActiveStory(null);
+                          setActiveStoryIndex(null);
                           alert("Story deleted successfully!");
                         } else {
                           alert("Failed to delete story. Please try again.");
@@ -698,6 +721,40 @@ export default function HomeFeed() {
                   alt="Story Visual content"
                 />
               </div>
+
+              {/* LEFT tap zone — go to previous user's story */}
+              <div
+                className="absolute inset-y-0 left-0 w-1/3 z-20 cursor-pointer"
+                onClick={(e) => {
+                  e.stopPropagation();
+                  setActiveStoryIndex((idx) =>
+                    idx !== null && idx > 0 ? idx - 1 : idx
+                  );
+                }}
+              />
+
+              {/* RIGHT tap zone — go to next user's story */}
+              <div
+                className="absolute inset-y-0 right-0 w-1/3 z-20 cursor-pointer"
+                onClick={(e) => {
+                  e.stopPropagation();
+                  setActiveStoryIndex((idx) =>
+                    idx !== null && idx < stories.length - 1 ? idx + 1 : null
+                  );
+                }}
+              />
+
+              {/* Navigation hint arrows (visible briefly) */}
+              {activeStoryIndex > 0 && (
+                <div className="absolute left-3 top-1/2 -translate-y-1/2 z-25 pointer-events-none">
+                  <span className="material-symbols-outlined text-white/40 text-[28px]">chevron_left</span>
+                </div>
+              )}
+              {activeStoryIndex < stories.length - 1 && (
+                <div className="absolute right-3 top-1/2 -translate-y-1/2 z-25 pointer-events-none">
+                  <span className="material-symbols-outlined text-white/40 text-[28px]">chevron_right</span>
+                </div>
+              )}
             </div>
           </div>
         </div>

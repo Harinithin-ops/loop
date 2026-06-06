@@ -1,3 +1,7 @@
+import dotenv from "dotenv";
+import path from "path";
+dotenv.config({ path: path.resolve(__dirname, ".env"), override: true });
+
 import express from 'express';
 import cors from 'cors';
 import { ApolloServer } from '@apollo/server';
@@ -12,12 +16,55 @@ import { resolvers } from './graphql/resolvers';
 import prisma from './graphql/utils/db';
 
 async function autoFixRLS() {
-  console.log("🛠️ Running automatic RLS policy configuration for messages table...");
+  console.log("🛠️ Running automatic database schema self-healing and RLS configuration...");
   try {
-    // 1. Enable RLS on messages table
+    // 1. Ensure columns exist on public.messages table
+    await prisma.$executeRawUnsafe(`
+      ALTER TABLE public.messages
+      ADD COLUMN IF NOT EXISTS sender_id uuid,
+      ADD COLUMN IF NOT EXISTS receiver_id uuid,
+      ADD COLUMN IF NOT EXISTS is_read boolean DEFAULT false,
+      ADD COLUMN IF NOT EXISTS status text DEFAULT 'sent',
+      ADD COLUMN IF NOT EXISTS created_at timestamp with time zone DEFAULT now();
+    `);
+
+    // 2. Sync data from camelCase columns (created by Prisma or other setups) to snake_case columns
+    try {
+      await prisma.$executeRawUnsafe(`
+        UPDATE public.messages 
+        SET sender_id = "senderId" 
+        WHERE sender_id IS NULL AND "senderId" IS NOT NULL;
+      `);
+      await prisma.$executeRawUnsafe(`
+        UPDATE public.messages 
+        SET receiver_id = "receiverId" 
+        WHERE receiver_id IS NULL AND "receiverId" IS NOT NULL;
+      `);
+      await prisma.$executeRawUnsafe(`
+        UPDATE public.messages 
+        SET created_at = "createdAt" 
+        WHERE created_at IS NULL AND "createdAt" IS NOT NULL;
+      `);
+    } catch (e: any) {
+      console.log("ℹ️ camelCase sync skipped or already completed: " + e.message);
+    }
+
+    // 3. Create push_subscriptions table
+    await prisma.$executeRawUnsafe(`
+      CREATE TABLE IF NOT EXISTS public.push_subscriptions (
+        id uuid PRIMARY KEY DEFAULT gen_random_uuid(),
+        user_id uuid REFERENCES public.profiles(id) ON DELETE CASCADE NOT NULL,
+        endpoint text NOT NULL,
+        p256dh text NOT NULL,
+        auth text NOT NULL,
+        created_at timestamp with time zone DEFAULT now()
+      );
+    `);
+
+    // 4. Configure RLS on messages
     await prisma.$executeRawUnsafe(`ALTER TABLE public.messages ENABLE ROW LEVEL SECURITY;`);
     
-    // 2. Drop any potentially conflicting or outdated policies
+    // Drop outdated policies
     const policies = [
       "Allow users to read their own messages",
       "Allow users to send messages",
@@ -35,30 +82,55 @@ async function autoFixRLS() {
       } catch (e) {}
     }
 
-    // 3. Create permissive public policies for seamless cross-device chat sync
+    // Create public policies for messages (crucial for demo user access)
     await prisma.$executeRawUnsafe(`
-      CREATE POLICY "Allow anyone to view messages"
-        ON public.messages FOR SELECT
-        TO public
-        USING (true);
+      CREATE POLICY "Allow anyone to view messages" ON public.messages FOR SELECT TO public USING (true);
     `);
     await prisma.$executeRawUnsafe(`
-      CREATE POLICY "Allow anyone to send messages"
-        ON public.messages FOR INSERT
-        TO public
-        WITH CHECK (true);
+      CREATE POLICY "Allow anyone to send messages" ON public.messages FOR INSERT TO public WITH CHECK (true);
     `);
     await prisma.$executeRawUnsafe(`
-      CREATE POLICY "Allow anyone to update messages"
-        ON public.messages FOR UPDATE
-        TO public
-        USING (true);
+      CREATE POLICY "Allow anyone to update messages" ON public.messages FOR UPDATE TO public USING (true);
     `);
-    console.log("✅ Automatic RLS policy configuration completed successfully!");
+
+    // 5. Configure RLS on push_subscriptions
+    await prisma.$executeRawUnsafe(`ALTER TABLE public.push_subscriptions ENABLE ROW LEVEL SECURITY;`);
+    
+    const pushPolicies = [
+      "Allow anyone to view subscriptions",
+      "Allow anyone to insert subscriptions",
+      "Allow anyone to delete subscriptions"
+    ];
+    for (const p of pushPolicies) {
+      try {
+        await prisma.$executeRawUnsafe(`DROP POLICY IF EXISTS "${p}" ON public.push_subscriptions;`);
+      } catch (e) {}
+    }
+
+    await prisma.$executeRawUnsafe(`
+      CREATE POLICY "Allow anyone to view subscriptions" ON public.push_subscriptions FOR SELECT TO public USING (true);
+    `);
+    await prisma.$executeRawUnsafe(`
+      CREATE POLICY "Allow anyone to insert subscriptions" ON public.push_subscriptions FOR INSERT TO public WITH CHECK (true);
+    `);
+    await prisma.$executeRawUnsafe(`
+      CREATE POLICY "Allow anyone to delete subscriptions" ON public.push_subscriptions FOR DELETE TO public USING (true);
+    `);
+
+    // 6. Enable Realtime on both tables in Supabase
+    try {
+      await prisma.$executeRawUnsafe(`ALTER PUBLICATION supabase_realtime ADD TABLE public.messages;`);
+    } catch (e) {}
+    try {
+      await prisma.$executeRawUnsafe(`ALTER PUBLICATION supabase_realtime ADD TABLE public.push_subscriptions;`);
+    } catch (e) {}
+
+    console.log("✅ Automatic database self-healing completed successfully!");
   } catch (error: any) {
-    console.warn("⚠️ RLS policy configuration notice (Server may be offline or database not fully reachable):", error.message || error);
+    console.warn("⚠️ Database schema/RLS self-heal warning:", error.message || error);
   }
 }
+
 
 async function startServer() {
   // Execute database RLS self-heal task on startup
@@ -102,6 +174,20 @@ async function startServer() {
     allowedHeaders: ["Content-Type", "Authorization"],
   }));
   app.use(express.json({ limit: "10mb" }));
+
+  app.get('/api/debug-db', async (req: express.Request, res: express.Response) => {
+    console.log("🔍 debug-db endpoint hit, triggering autoFixRLS...");
+    try {
+      // 1. Test database connection
+      await prisma.$connect();
+      // 2. Run schema auto-fix
+      await autoFixRLS();
+      res.json({ status: "success", message: "autoFixRLS executed successfully" });
+    } catch (err: any) {
+      console.error("❌ debug-db error:", err);
+      res.status(500).json({ status: "error", message: err.message, stack: err.stack });
+    }
+  });
   
   // Register Apollo Server middleware for Express 5
   app.use('/graphql', expressMiddleware(server, {

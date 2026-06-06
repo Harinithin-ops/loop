@@ -201,7 +201,7 @@ export default function CreatorProfile() {
         <div className="flex items-center gap-6">
           {/* Avatar */}
           <div className="flex-shrink-0">
-            <div className="w-20 h-20 md:w-24 md:h-24 rounded-full p-[2px] bg-primary/20 shadow-[0_0_15px_rgba(107,255,87,0.2)]">
+            <div className="w-20 h-20 md:w-24 md:h-24 rounded-full p-[2px] bg-primary/20 shadow-[0_0_15px_rgba(255,255,255,0.15)]">
               <div className="w-full h-full rounded-full border-2 border-background overflow-hidden bg-black">
                 <img src={currentUser.avatar} alt={currentUser.fullName} className="w-full h-full object-cover" />
               </div>
@@ -213,7 +213,7 @@ export default function CreatorProfile() {
             {/* Username row */}
             <div className="flex items-center gap-2 mb-2">
               <h1 className="font-bold text-xl text-white tracking-tight">@{currentUser.username || currentUser.email.split("@")[0]}</h1>
-              <span className="material-symbols-outlined text-primary text-[18px] filter drop-shadow-[0_0_8px_rgba(107,255,87,0.6)]" style={{ fontVariationSettings: "'FILL' 1" }}>verified</span>
+              <span className="material-symbols-outlined text-primary text-[18px] filter drop-shadow-[0_0_8px_rgba(255,255,255,0.4)]" style={{ fontVariationSettings: "'FILL' 1" }}>verified</span>
             </div>
 
             {/* Stats: posts / followers / following */}
@@ -234,7 +234,7 @@ export default function CreatorProfile() {
         {/* Edit Profile + Settings Buttons */}
         <div className="flex gap-2 mt-5">
           <button onClick={() => { setEditName(currentUser.fullName); setEditUsername(currentUser.username || ""); setEditBio(currentUser.bio || ""); setEditAvatar(currentUser.avatar); setEditError(""); setShowEditModal(true); }}
-            className="flex-1 py-2 rounded-xl bg-primary/10 border border-primary/20 font-bold text-xs uppercase tracking-wider text-primary active:scale-[0.97] transition-all hover:bg-primary/20 shadow-[0_0_10px_rgba(107,255,87,0.05)]">
+            className="flex-1 py-2 rounded-xl bg-primary/10 border border-primary/20 font-bold text-xs uppercase tracking-wider text-primary active:scale-[0.97] transition-all hover:bg-primary/20 shadow-[0_0_10px_rgba(255,255,255,0.04)]">
             Edit profile
           </button>
           <button onClick={handleSignOut}
@@ -267,7 +267,7 @@ export default function CreatorProfile() {
       <div className="flex border-b border-primary/10 bg-black/20">
         {(["posts", "reels", "saved"] as const).map(tab => (
           <button key={tab} type="button" onClick={() => setActiveTab(tab)}
-            className={`flex-1 py-3 flex items-center justify-center border-b-2 active:scale-95 transition-all ${activeTab === tab ? "text-primary border-primary shadow-[0_4px_15px_rgba(107,255,87,0.05)]" : "text-white/40 border-transparent hover:text-white/80"}`}>
+            className={`flex-1 py-3 flex items-center justify-center border-b-2 active:scale-95 transition-all ${activeTab === tab ? "text-primary border-primary shadow-[0_4px_15px_rgba(255,255,255,0.04)]" : "text-white/40 border-transparent hover:text-white/80"}`}>
             <span className="material-symbols-outlined text-[22px]" style={activeTab === tab ? { fontVariationSettings: "'FILL' 1" } : {}}>{tabIcons[tab]}</span>
           </button>
         ))}
@@ -299,7 +299,7 @@ export default function CreatorProfile() {
       {/* ===== EDIT PROFILE MODAL ===== */}
       {showEditModal && (
         <div className="fixed inset-0 bg-black/80 backdrop-blur-md flex items-center justify-center p-4 z-[100] animate-in fade-in duration-200">
-          <div className="w-full max-w-md glass-panel rounded-2xl border border-primary/25 shadow-[0_0_30px_rgba(107,255,87,0.15)] overflow-hidden">
+          <div className="w-full max-w-md glass-panel rounded-2xl border border-primary/25 shadow-[0_0_30px_rgba(255,255,255,0.1)] overflow-hidden">
             {/* Header */}
             <div className="flex items-center justify-between px-5 py-4 border-b border-primary/10">
               <button onClick={() => setShowEditModal(false)} className="text-xs font-bold uppercase tracking-wider text-white/50 hover:text-white">Cancel</button>
@@ -388,7 +388,7 @@ export default function CreatorProfile() {
       {/* ===== SETTINGS MODAL ===== */}
       {showSettingsModal && (
         <div className="fixed inset-0 bg-black/80 backdrop-blur-md flex items-center justify-center p-4 z-[100] animate-in fade-in duration-200">
-          <div className="w-full max-w-md glass-panel border border-primary/25 rounded-2xl shadow-[0_0_30px_rgba(107,255,87,0.15)] overflow-hidden text-white">
+          <div className="w-full max-w-md glass-panel border border-primary/25 rounded-2xl shadow-[0_0_30px_rgba(255,255,255,0.1)] overflow-hidden text-white">
             {/* Header */}
             <div className="flex items-center justify-between px-5 py-4 border-b border-primary/10">
               <div className="w-12" />
@@ -412,7 +412,7 @@ export default function CreatorProfile() {
                 </div>
                 <button
                   onClick={toggleTheme}
-                  className="px-4 py-1.5 rounded-full text-xs font-bold bg-primary text-black transition-all active:scale-95 flex items-center gap-1.5 shadow-[0_0_12px_rgba(107,255,87,0.3)]"
+                  className="px-4 py-1.5 rounded-full text-xs font-bold bg-primary text-black transition-all active:scale-95 flex items-center gap-1.5 shadow-[0_0_12px_rgba(255,255,255,0.2)]"
                 >
                   <span className="material-symbols-outlined text-[16px] font-bold">{theme === "dark" ? "light_mode" : "dark_mode"}</span>
                   {theme === "dark" ? "Light Mode" : "Dark Mode"}
@@ -435,7 +435,7 @@ export default function CreatorProfile() {
                   }}
                   className={`px-4 py-1.5 rounded-full text-xs font-bold transition-all active:scale-95 ${
                     isPrivateAccount 
-                      ? "bg-primary text-black shadow-[0_0_12px_rgba(107,255,87,0.3)] font-bold" 
+                      ? "bg-primary text-black shadow-[0_0_12px_rgba(255,255,255,0.2)] font-bold" 
                       : "bg-black/60 border border-primary/20 text-primary"
                   }`}
                 >

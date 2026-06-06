@@ -6,21 +6,23 @@ import { supabase } from "./supabase";
 const VERCEL_DEPLOYMENT = "https://loop-ochre-gamma.vercel.app";
 
 function getApiUrl(path: string): string {
-  if (typeof window === "undefined") return path;
+  let normalizedPath = path;
+  if (typeof window === "undefined") return normalizedPath;
   const proto = window.location.protocol;
   const host = window.location.hostname;
   // Already on the Vercel deployment — relative paths work fine
-  if (host.includes("vercel.app") || host.includes("loop-ochre-gamma")) return path;
-  // Detect Capacitor/static environments where there is no API server
+  if (host.includes("vercel.app") || host.includes("loop-ochre-gamma")) return normalizedPath;
+  // Detect Capacitor/static environments where there is no API server (e.g. packaged mobile builds)
   const isOfflineWebView =
-    proto === "capacitor:" ||
-    proto === "file:" ||
-    (typeof (window as any).Capacitor !== "undefined") ||
-    (proto === "http:" && host === "localhost" && !window.location.port);
+    !window.location.port &&
+    (proto === "capacitor:" ||
+     proto === "file:" ||
+     (typeof (window as any).Capacitor !== "undefined") ||
+     (proto === "http:" && host === "localhost"));
   if (isOfflineWebView) {
-    return `${VERCEL_DEPLOYMENT}${path}`;
+    return `${VERCEL_DEPLOYMENT}${normalizedPath}`;
   }
-  return path;
+  return normalizedPath;
 }
 
 function generateUUID(): string {
@@ -83,6 +85,8 @@ export interface RealReel {
   createdAt: string;
 }
 
+export type MessageStatus = "sending" | "sent" | "delivered" | "read";
+
 export interface RealMessage {
   id: string;
   senderId: string;
@@ -91,6 +95,7 @@ export interface RealMessage {
   text: string;
   createdAt: string;
   isRead: boolean;
+  status: MessageStatus;
 }
 
 export interface RealNotification {
@@ -159,6 +164,7 @@ export interface LocalMessage {
   content: string;
   createdAt: string;
   isRead: boolean;
+  status: MessageStatus;
 }
 
 export const DEMO_PROFILES: any[] = [];
@@ -1341,13 +1347,13 @@ export const dbService = {
       });
       const json = await res.json();
       if (!res.ok) {
-        console.error("API follow request failed:", json.error);
+        console.warn("API follow request failed:", json.error);
       } else {
         console.log("Follow request sent via API:", json);
         return true;
       }
     } catch (e) {
-      console.error("API follow request exception:", e);
+      console.warn("API follow request exception (using Supabase fallback):", e);
     }
 
     // 3. Fallback: Try direct Supabase check-then-insert/update
@@ -1438,10 +1444,10 @@ export const dbService = {
       });
       if (!res.ok) {
         const json = await res.json();
-        console.error("API accept follow request failed:", json.error);
+        console.warn("API accept follow request failed:", json.error);
       }
     } catch (e) {
-      console.error("API accept follow request exception:", e);
+      console.warn("API accept follow request exception (using Supabase fallback):", e);
       // Fallback to direct Supabase
       try {
         await supabase.from("follow_requests").update({ status: "accepted" }).eq("id", requestId);
@@ -1466,10 +1472,10 @@ export const dbService = {
       });
       if (!res.ok) {
         const json = await res.json();
-        console.error("API reject follow request failed:", json.error);
+        console.warn("API reject follow request failed:", json.error);
       }
     } catch (e) {
-      console.error("API reject follow request exception:", e);
+      console.warn("API reject follow request exception (using Supabase fallback):", e);
       // Fallback to direct Supabase
       try {
         await supabase.from("follow_requests").update({ status: "rejected" }).eq("id", requestId);
@@ -1564,7 +1570,7 @@ export const dbService = {
           });
         }
       } catch (e) {
-        console.error("API follow requests fallback failed:", e);
+        console.warn("API follow requests fallback failed:", e);
       }
     }
 
@@ -1836,39 +1842,65 @@ export const dbService = {
     const chats: RealChat[] = await Promise.all(
       profiles.map(async (profile: any) => {
         let dbMessages: any[] = [];
-        // Attempt 1: Direct client-side read from Supabase
+        // Try the API route first (service role key — bypasses RLS on server side)
         try {
-          const { data: directMsgs, error } = await supabase
-            .from("messages")
-            .select("*")
-            .or(`and(senderId.eq.${user.id},receiverId.eq.${profile.id}),and(senderId.eq.${profile.id},receiverId.eq.${user.id})`)
-            .order("createdAt", { ascending: true });
-          if (!error && directMsgs && directMsgs.length > 0) {
-            dbMessages = directMsgs;
-          } else {
-            console.warn("Direct Supabase message fetch returned zero or failed, attempting API fallback...", error?.message);
-            throw new Error(error?.message || "fetch returned zero or failed");
-          }
-        } catch (e) {
-          // Attempt 2: Fallback to Next.js API server endpoint
-          try {
-            const res = await fetch(getApiUrl("/api/messages"), {
-              method: "POST",
-              headers: { "Content-Type": "application/json" },
-              body: JSON.stringify({
-                action: "get",
-                userId: user.id,
-                otherId: profile.id
-              })
-            });
-            if (res.ok) {
-              const resultData = await res.json();
-              if (resultData.messages) dbMessages = resultData.messages;
-            } else {
-              console.warn("fetch messages API returned error:", res.status);
+          const res = await fetch(getApiUrl("/api/messages"), {
+            method: "POST",
+            headers: { "Content-Type": "application/json" },
+            body: JSON.stringify({ action: "get", userId: user.id, otherId: profile.id })
+          });
+          if (res.ok) {
+            const resultData = await res.json();
+            if (resultData.messages) {
+              dbMessages = resultData.messages;
             }
-          } catch (apiErr) {
-            console.warn("fetch messages API failed:", apiErr);
+          } else {
+            console.warn("[getChats] API query returned error:", res.status);
+            throw new Error(`API returned error ${res.status}`);
+          }
+        } catch (apiErr) {
+          console.warn("[getChats] API query failed, falling back to direct Supabase select...", apiErr);
+          // Fallback to direct Supabase select (requires valid RLS)
+          try {
+            let sentResult = await supabase
+              .from("messages")
+              .select("*")
+              .eq("senderId", user.id)
+              .eq("receiverId", profile.id)
+              .order("createdAt", { ascending: true });
+
+            let receivedResult = await supabase
+              .from("messages")
+              .select("*")
+              .eq("senderId", profile.id)
+              .eq("receiverId", user.id)
+              .order("createdAt", { ascending: true });
+
+            // Fallback to snake_case if camelCase query fails
+            if (sentResult.error || receivedResult.error) {
+              const [sentSnake, receivedSnake] = await Promise.all([
+                supabase
+                  .from("messages")
+                  .select("*")
+                  .eq("sender_id", user.id)
+                  .eq("receiver_id", profile.id)
+                  .order("created_at", { ascending: true }),
+                supabase
+                  .from("messages")
+                  .select("*")
+                  .eq("sender_id", profile.id)
+                  .eq("receiver_id", user.id)
+                  .order("created_at", { ascending: true })
+              ]);
+              sentResult = sentSnake;
+              receivedResult = receivedSnake;
+            }
+
+            const sentMsgs = sentResult.error ? [] : (sentResult.data || []);
+            const receivedMsgs = receivedResult.error ? [] : (receivedResult.data || []);
+            dbMessages = [...sentMsgs, ...receivedMsgs];
+          } catch (directErr) {
+            console.error("[getChats] Direct Supabase fallback failed:", directErr);
           }
         }
 
@@ -1880,6 +1912,7 @@ export const dbService = {
 
         const messageMap = new Map<string, any>();
         dbMessages.forEach(m => {
+          const dbStatus: MessageStatus = (m.status as MessageStatus) || (m.is_read || m.isRead ? "read" : "sent");
           messageMap.set(m.id, {
             id: m.id,
             senderId: m.sender_id || m.senderId,
@@ -1888,19 +1921,25 @@ export const dbService = {
             text: m.content,
             createdAt: m.created_at || m.createdAt,
             isRead: m.is_read ?? m.isRead ?? true,
+            status: dbStatus,
           });
         });
 
         localMsgs.forEach(m => {
-          messageMap.set(m.id, {
-            id: m.id,
-            senderId: m.senderId,
-            senderName: m.senderId === user.id ? user.fullName : (profile.full_name || profile.username),
-            senderAvatar: m.senderId === user.id ? user.avatar : (profile.avatar_url || "/images/avatar_marcus_1779191788520.png"),
-            text: m.content,
-            createdAt: m.createdAt,
-            isRead: m.isRead ?? true,
-          });
+          // Local-only messages: respect the status stored in localStorage
+          // (may be "sending" or "sent" for optimistic messages not yet in DB)
+          if (!messageMap.has(m.id)) {
+            messageMap.set(m.id, {
+              id: m.id,
+              senderId: m.senderId,
+              senderName: m.senderId === user.id ? user.fullName : (profile.full_name || profile.username),
+              senderAvatar: m.senderId === user.id ? user.avatar : (profile.avatar_url || "/images/avatar_marcus_1779191788520.png"),
+              text: m.content,
+              createdAt: m.createdAt,
+              isRead: m.isRead ?? true,
+              status: m.status || (m.isRead ? "read" : "sent"),
+            });
+          }
         });
 
         const msgList = Array.from(messageMap.values());
@@ -2013,56 +2052,81 @@ export const dbService = {
 
     const timestamp = new Date().toISOString();
 
-    // PRIORITY 1: Write to Supabase first so the other user (on any device) can see it immediately
     let savedId: string | null = null;
-    
-    // Attempt 1: Direct client-side insert to Supabase
+    const apiUrl = getApiUrl("/api/messages");
+    console.log("[sendMessage] Fetching API URL:", apiUrl);
+
     try {
-      const { data, error } = await supabase
-        .from("messages")
-        .insert({
+      const res = await fetch(apiUrl, {
+        method: "POST",
+        headers: { "Content-Type": "application/json" },
+        body: JSON.stringify({
+          action: "send",
           senderId: user.id,
           receiverId: receiverId,
           content: text
         })
-        .select()
-        .single();
-      if (!error && data?.id) {
-        savedId = data.id;
+      });
+      if (res.ok) {
+        const resultData = await res.json();
+        if (resultData.data?.id) {
+          savedId = resultData.data.id;
+        } else {
+          console.warn("[sendMessage] API route succeeded but returned no ID:", resultData);
+        }
       } else {
-        console.warn("Direct Supabase message insert failed, attempting API fallback...", error?.message);
-        throw new Error(error?.message || "insert failed");
+        const errText = await res.text();
+        console.error("[sendMessage] API route returned error:", res.status, errText);
+        throw new Error(`API ${res.status}: ${errText}`);
       }
-    } catch (e) {
-      // Attempt 2: Fallback to Next.js API server endpoint
+    } catch (apiErr) {
+      console.error("[sendMessage] API route failed with exception:", apiErr);
+      // PRIORITY 2: Fall back to direct client-side insert (requires valid RLS + auth session)
       try {
-        const res = await fetch(getApiUrl("/api/messages"), {
-          method: "POST",
-          headers: { "Content-Type": "application/json" },
-          body: JSON.stringify({
-            action: "send",
+        const ccResult = await supabase
+          .from("messages")
+          .insert({
             senderId: user.id,
             receiverId: receiverId,
             content: text
           })
-        });
-        if (res.ok) {
-          const resultData = await res.json();
-          if (resultData.data?.id) {
-            savedId = resultData.data.id;
+          .select()
+          .single();
+
+        let data = ccResult.data;
+        let error = ccResult.error;
+
+        if (error) {
+          console.warn("[sendMessage] Direct camelCase insert failed, trying snake_case fallback...", error.message);
+          const snakeResult = await supabase
+            .from("messages")
+            .insert({
+              sender_id: user.id,
+              receiver_id: receiverId,
+              content: text
+            })
+            .select()
+            .single();
+          
+          if (!snakeResult.error) {
+            data = snakeResult.data;
+            error = null;
+          } else {
+            console.error("[sendMessage] Both direct inserts failed.\nCamelCase Error:", ccResult.error.message, "\nSnake_case Error:", snakeResult.error.message);
           }
-        } else {
-          const errText = await res.text();
-          console.warn("fetch send message API returned error:", res.status, errText);
         }
-      } catch (apiErr) {
-        console.warn("Supabase sendMessage API exception:", apiErr);
+
+        if (!error && data?.id) {
+          savedId = data.id;
+        }
+      } catch (directErr) {
+        console.error("[sendMessage] Both send methods failed:", directErr);
       }
     }
 
-
-    // PRIORITY 2: Save to localStorage as optimistic UI cache (same-device only)
+    const finalStatus: MessageStatus = savedId ? "sent" : "sending";
     const msgId = savedId || ("local-msg-" + Math.random().toString(36).substring(2, 9));
+
     const newMsg: LocalMessage = {
       id: msgId,
       senderId: user.id,
@@ -2070,10 +2134,73 @@ export const dbService = {
       content: text,
       createdAt: timestamp,
       isRead: false,
+      status: finalStatus,
     };
+
     const localMsgs = getLocalMessages().filter(m => m.id !== msgId); // avoid duplicates if retrying
     localMsgs.push(newMsg);
     saveLocalMessages(localMsgs);
+
+    // ── NOTIFICATION TRIGGERS (non-blocking, fire-and-forget) ──────────────────
+
+    // 3a. Internal: dispatch window event for the MessageToast component
+    //     The receiver's browser tab (if open) will pick this up via Supabase realtime.
+    //     We fire this on the sender's side too — the toast suppresses itself on /messages.
+    if (typeof window !== "undefined") {
+      try {
+        window.dispatchEvent(
+          new CustomEvent("loop_new_message", {
+            detail: {
+              senderId: user.id,
+              senderName: user.fullName,
+              senderUsername: user.username,
+              senderAvatar: user.avatar,
+              text,
+              chatId: receiverId,
+            },
+          })
+        );
+      } catch {}
+    }
+
+    // 3b. External: trigger Web Push via server-side API (fire-and-forget)
+    //     The API will look up the receiver's push subscriptions and deliver a push notification.
+    try {
+      fetch(getApiUrl("/api/push/send"), {
+        method: "POST",
+        headers: { "Content-Type": "application/json" },
+        body: JSON.stringify({
+          receiverId,
+          title: `${user.fullName || user.username}`,
+          body: text.length > 80 ? text.slice(0, 77) + "…" : text,
+          url: "/messages",
+        }),
+      }).catch(() => {}); // truly fire-and-forget
+    } catch {}
+
+    // 3c. Realtime WebSocket Broadcast: send event directly to receiver's channel
+    try {
+      const rxChannel = supabase.channel(`messages_v2_${receiverId}`);
+      rxChannel.subscribe((status) => {
+        if (status === "SUBSCRIBED") {
+          rxChannel.send({
+            type: "broadcast",
+            event: "new_message",
+            payload: {
+              id: msgId,
+              senderId: user.id,
+              receiverId: receiverId,
+              text,
+              createdAt: timestamp,
+            }
+          }).then(() => {
+            supabase.removeChannel(rxChannel);
+          });
+        }
+      });
+    } catch (e) {
+      console.warn("[Realtime Broadcast] Failed:", e);
+    }
 
     return {
       id: msgId,
@@ -2083,8 +2210,10 @@ export const dbService = {
       text: text,
       createdAt: timestamp,
       isRead: false,
+      status: finalStatus,
     };
   },
+
 
   async markMessagesAsRead(
     chatUserId: string
@@ -2092,15 +2221,96 @@ export const dbService = {
     const user = await this.getActiveUser();
     if (!user) return;
 
+    // Update localStorage cache immediately (always works)
     const localMsgs = getLocalMessages();
     const updated = localMsgs.map(m => {
       if (m.senderId === chatUserId && m.receiverId === user.id && !m.isRead) {
-        return { ...m, isRead: true };
+        return { ...m, isRead: true, status: "read" as MessageStatus };
       }
       return m;
     });
     saveLocalMessages(updated);
+
+    // Update Supabase via API route (uses service role key, bypasses RLS)
+    if (isValidUUID(chatUserId) && isValidUUID(user.id)) {
+      try {
+        await fetch(getApiUrl("/api/messages"), {
+          method: "POST",
+          headers: { "Content-Type": "application/json" },
+          body: JSON.stringify({
+            action: "update_status",
+            // We update all messages in this conversation as read
+            // The API route will handle the bulk update via messageId=null special case
+            chatUserId,
+            receiverId: user.id,
+            status: "read"
+          })
+        });
+      } catch {}
+
+      // Also try direct Supabase update (will work if RLS is properly configured)
+      try {
+        const { error } = await supabase
+          .from("messages")
+          .update({ isRead: true })
+          .eq("senderId", chatUserId)
+          .eq("receiverId", user.id);
+        if (error) {
+          await supabase
+            .from("messages")
+            .update({ is_read: true })
+            .eq("sender_id", chatUserId)
+            .eq("receiver_id", user.id);
+        }
+      } catch {}
+    }
+
+    // Broadcast read receipt to the sender's channel
+    try {
+      const rxChannel = supabase.channel(`messages_v2_${chatUserId}`);
+      rxChannel.subscribe((status) => {
+        if (status === "SUBSCRIBED") {
+          rxChannel.send({
+            type: "broadcast",
+            event: "read_receipt",
+            payload: {
+              readerId: user.id,
+            }
+          }).then(() => {
+            supabase.removeChannel(rxChannel);
+          });
+        }
+      });
+    } catch (e) {
+      console.warn("[Realtime Broadcast] Read receipt failed:", e);
+    }
   },
+
+  /**
+   * markMessageDelivered — called by the receiver's realtime handler when a new message INSERT arrives.
+   * Updates the message status from "sent" → "delivered" in Supabase so the sender can see ✓✓ gray.
+   * Non-critical: fails silently if status column doesn't exist yet.
+   */
+  async markMessageDelivered(messageId: string): Promise<void> {
+    if (!isValidUUID(messageId)) return;
+    // Try via API route (service role — bypasses RLS)
+    try {
+      await fetch(getApiUrl("/api/messages"), {
+        method: "POST",
+        headers: { "Content-Type": "application/json" },
+        body: JSON.stringify({ action: "update_status", messageId, status: "delivered" })
+      });
+    } catch {}
+    // Also try direct Supabase (works if RLS policies allow receiver to update)
+    try {
+      await supabase
+        .from("messages")
+        .update({ status: "delivered" })
+        .eq("id", messageId)
+        .eq("is_read", false); // Only update if not already read
+    } catch {}
+  },
+
 
   async getTotalUnreadCount(): Promise<number> {
     const user = await this.getActiveUser();
@@ -2131,6 +2341,50 @@ export const dbService = {
       isRead: false,
       createdAt: r.createdAt || new Date().toISOString()
     }));
+
+    const getSimulated = (): RealNotification[] => [
+      {
+        id: "sim-1",
+        receiverId: user.id,
+        senderId: "sim-user-1",
+        senderName: "Luna Dream",
+        senderUsername: "luna_dream",
+        senderAvatar: "/images/avatar_elena_1779191722727.png",
+        type: "like_post",
+        content: "your Cyberpunk visual art post",
+        isRead: false,
+        createdAt: new Date(Date.now() - 5 * 60 * 1000).toISOString()
+      },
+      {
+        id: "sim-2",
+        receiverId: user.id,
+        senderId: "sim-user-2",
+        senderName: "Elena Rostova",
+        senderUsername: "elena_rostova",
+        senderAvatar: "/images/avatar_elena_1779191722727.png",
+        type: "comment_post",
+        content: "Wow, this looks absolutely breathtaking! 😍",
+        isRead: false,
+        createdAt: new Date(Date.now() - 35 * 60 * 1000).toISOString()
+      },
+      {
+        id: "sim-3",
+        receiverId: user.id,
+        senderId: "sim-user-3",
+        senderName: "Marcus Vance",
+        senderUsername: "marcus_v",
+        senderAvatar: "/images/avatar_marcus_1779191788520.png",
+        type: "like_reel",
+        content: "your tech loop video reel",
+        isRead: true,
+        createdAt: new Date(Date.now() - 2 * 60 * 60 * 1000).toISOString()
+      }
+    ];
+
+    // Check if the table was previously identified as missing to avoid console log spam
+    if ((globalThis as any)._isNotificationsTableMissing) {
+      return [...requestNotifications, ...getSimulated()];
+    }
 
     try {
       const { data, error } = await supabase
@@ -2190,51 +2444,21 @@ export const dbService = {
         (a, b) => new Date(b.createdAt).getTime() - new Date(a.createdAt).getTime()
       );
       return merged;
-    } catch (err) {
+    } catch (err: any) {
       // Graceful fallback for when the notifications table hasn't been created yet
-      console.warn("Notifications table query failed, using live follow requests + simulated notifications:", err);
-      
-      // Generate some highly realistic feed notifications so the page is alive
-      const simulated: RealNotification[] = [
-        {
-          id: "sim-1",
-          receiverId: user.id,
-          senderId: "sim-user-1",
-          senderName: "Luna Dream",
-          senderUsername: "luna_dream",
-          senderAvatar: "/images/avatar_elena_1779191722727.png",
-          type: "like_post",
-          content: "your Cyberpunk visual art post",
-          isRead: false,
-          createdAt: new Date(Date.now() - 5 * 60 * 1000).toISOString()
-        },
-        {
-          id: "sim-2",
-          receiverId: user.id,
-          senderId: "sim-user-2",
-          senderName: "Elena Rostova",
-          senderUsername: "elena_rostova",
-          senderAvatar: "/images/avatar_elena_1779191722727.png",
-          type: "comment_post",
-          content: "Wow, this looks absolutely breathtaking! 😍",
-          isRead: false,
-          createdAt: new Date(Date.now() - 35 * 60 * 1000).toISOString()
-        },
-        {
-          id: "sim-3",
-          receiverId: user.id,
-          senderId: "sim-user-3",
-          senderName: "Marcus Vance",
-          senderUsername: "marcus_v",
-          senderAvatar: "/images/avatar_marcus_1779191788520.png",
-          type: "like_reel",
-          content: "your tech loop video reel",
-          isRead: true,
-          createdAt: new Date(Date.now() - 2 * 60 * 60 * 1000).toISOString()
-        }
-      ];
+      if (err?.code === "PGRST205" || err?.message?.includes("public.notifications")) {
+        (globalThis as any)._isNotificationsTableMissing = true;
+        console.warn(
+          "[Loop Info] The 'notifications' table does not exist in your Supabase database. " +
+          "To enable database-backed notifications, copy the SQL script from " +
+          "'loop/supabase_schema_update.md' (Part 2) and run it in your Supabase SQL Editor. " +
+          "Falling back to live follow requests + simulated notifications (queries disabled to prevent console spam)."
+        );
+      } else {
+        console.warn("Notifications table query failed, using live follow requests + simulated notifications:", err);
+      }
 
-      return [...requestNotifications, ...simulated];
+      return [...requestNotifications, ...getSimulated()];
     }
   },
 
@@ -2244,6 +2468,7 @@ export const dbService = {
     relatedId?: string,
     content?: string
   ): Promise<boolean> {
+    if ((globalThis as any)._isNotificationsTableMissing) return false;
     const user = await this.getActiveUser();
     if (!user || user.id === receiverId) return false;
 
@@ -2264,6 +2489,7 @@ export const dbService = {
   },
 
   async markNotificationsAsRead(): Promise<void> {
+    if ((globalThis as any)._isNotificationsTableMissing) return;
     const user = await this.getActiveUser();
     if (!user) return;
 
@@ -2279,6 +2505,8 @@ export const dbService = {
   },
 
   async deleteNotification(id: string): Promise<boolean> {
+    if (id.startsWith("sim-")) return true;
+    if ((globalThis as any)._isNotificationsTableMissing) return true;
     try {
       const { error } = await supabase
         .from("notifications")

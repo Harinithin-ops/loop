@@ -124,7 +124,7 @@ export default function ReelsPage() {
             key={reel.id}
             ref={(el) => { reelRefs.current[index] = el; }}
             data-index={index}
-            className="snap-start h-[calc(100vh-76px)] w-full relative bg-black rounded-2xl border border-primary/20 overflow-hidden mb-4 shadow-[0_10px_35px_rgba(0,0,0,0.9),_0_0_20px_rgba(107,255,87,0.05)]"
+            className="snap-start h-[calc(100vh-76px)] w-full relative bg-black rounded-2xl border border-primary/20 overflow-hidden mb-4 shadow-[0_10px_35px_rgba(0,0,0,0.9),_0_0_20px_rgba(255,255,255,0.04)]"
           >
             {/* Video */}
             <video
@@ -145,7 +145,7 @@ export default function ReelsPage() {
             {/* Bottom info: user + caption */}
             <div className="absolute bottom-6 left-4 right-16 space-y-2.5 z-10 text-left">
               <Link href={`/user?username=${reel.userUsername || reel.userId}`} className="flex items-center gap-3 group w-fit">
-                <div className="w-10 h-10 rounded-full p-[1.5px] bg-primary/20 group-hover:bg-primary shadow-[0_0_10px_rgba(107,255,87,0.2)] transition-all duration-300">
+                <div className="w-10 h-10 rounded-full p-[1.5px] bg-primary/20 group-hover:bg-primary shadow-[0_0_10px_rgba(255,255,255,0.15)] transition-all duration-300">
                   <img src={reel.userAvatar} alt="" className="w-full h-full rounded-full border border-background object-cover" />
                 </div>
                 <span className="text-white font-bold text-[14px] group-hover:text-primary transition-colors tracking-wide drop-shadow-[0_2px_4px_rgba(0,0,0,0.8)]">
@@ -175,7 +175,7 @@ export default function ReelsPage() {
               {/* Like */}
               <button onClick={() => handleLike(reel.id)} className="flex flex-col items-center gap-1 active:scale-90 transition-transform">
                 <span
-                  className={`material-symbols-outlined text-[28px] transition-colors drop-shadow-[0_2px_8px_rgba(0,0,0,0.8)] ${likedReels.has(reel.id) ? "text-primary filter drop-shadow-[0_0_8px_rgba(107,255,87,0.6)]" : "text-white hover:text-primary"}`}
+                  className={`material-symbols-outlined text-[28px] transition-colors drop-shadow-[0_2px_8px_rgba(0,0,0,0.8)] ${likedReels.has(reel.id) ? "text-primary filter drop-shadow-[0_0_8px_rgba(255,255,255,0.5)]" : "text-white hover:text-primary"}`}
                   style={likedReels.has(reel.id) ? { fontVariationSettings: "'FILL' 1" } : {}}
                 >
                   favorite
@@ -208,7 +208,7 @@ export default function ReelsPage() {
               )}
 
               {/* Music disc animation */}
-              <div className="w-9 h-9 rounded-full border border-primary/40 p-[1px] shadow-[0_0_12px_rgba(107,255,87,0.3)] overflow-hidden mt-1 animate-spin" style={{ animationDuration: "5s" }}>
+              <div className="w-9 h-9 rounded-full border border-primary/40 p-[1px] shadow-[0_0_12px_rgba(255,255,255,0.2)] overflow-hidden mt-1 animate-spin" style={{ animationDuration: "5s" }}>
                 <img src={reel.userAvatar} alt="" className="w-full h-full object-cover rounded-full" />
               </div>
             </div>

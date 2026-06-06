@@ -1,6 +1,29 @@
 import { NextRequest, NextResponse } from "next/server";
 import { createClient } from "@supabase/supabase-js";
 
+// CORS Headers configuration
+const corsHeaders = {
+  "Access-Control-Allow-Origin": "*",
+  "Access-Control-Allow-Methods": "GET, POST, PUT, DELETE, OPTIONS",
+  "Access-Control-Allow-Headers": "Content-Type, Authorization, x-client-info, apikey",
+};
+
+// Handle OPTIONS preflight request
+export async function OPTIONS() {
+  return new NextResponse(null, {
+    status: 204,
+    headers: corsHeaders,
+  });
+}
+
+// Helper to return JSON with CORS headers
+function jsonResponse(data: any, status = 200) {
+  return NextResponse.json(data, {
+    status,
+    headers: corsHeaders,
+  });
+}
+
 // Use service role key to bypass RLS policies
 const supabaseAdmin = createClient(
   process.env.NEXT_PUBLIC_SUPABASE_URL || "",
@@ -13,12 +36,12 @@ export async function POST(req: NextRequest) {
     const { action, senderId, receiverId, requestId } = body;
 
     if (!action) {
-      return NextResponse.json({ error: "Missing action" }, { status: 400 });
+      return jsonResponse({ error: "Missing action" }, 400);
     }
 
     if (action === "send") {
       if (!senderId || !receiverId) {
-        return NextResponse.json({ error: "Missing senderId or receiverId" }, { status: 400 });
+        return jsonResponse({ error: "Missing senderId or receiverId" }, 400);
       }
 
       // Check if a request already exists
@@ -31,7 +54,7 @@ export async function POST(req: NextRequest) {
 
       if (existing) {
         if (existing.status === "pending") {
-          return NextResponse.json({ message: "Request already pending", id: existing.id });
+          return jsonResponse({ message: "Request already pending", id: existing.id });
         }
         // Update status back to pending (e.g. re-following after unfollow)
         const { error } = await supabaseAdmin
@@ -39,9 +62,9 @@ export async function POST(req: NextRequest) {
           .update({ status: "pending" })
           .eq("id", existing.id);
         if (error) {
-          return NextResponse.json({ error: error.message }, { status: 500 });
+          return jsonResponse({ error: error.message }, 500);
         }
-        return NextResponse.json({ message: "Request re-sent", id: existing.id });
+        return jsonResponse({ message: "Request re-sent", id: existing.id });
       }
 
       // Insert new follow request
@@ -52,15 +75,15 @@ export async function POST(req: NextRequest) {
         .single();
 
       if (error) {
-        return NextResponse.json({ error: error.message, code: error.code }, { status: 500 });
+        return jsonResponse({ error: error.message, code: error.code }, 500);
       }
 
-      return NextResponse.json({ message: "Follow request sent", id: data.id });
+      return jsonResponse({ message: "Follow request sent", id: data.id });
     }
 
     if (action === "accept") {
       if (!requestId) {
-        return NextResponse.json({ error: "Missing requestId" }, { status: 400 });
+        return jsonResponse({ error: "Missing requestId" }, 400);
       }
 
       // Fetch the original request to get senderId and receiverId
@@ -71,7 +94,7 @@ export async function POST(req: NextRequest) {
         .maybeSingle();
 
       if (fetchError || !request) {
-        return NextResponse.json({ error: "Original follow request not found" }, { status: 404 });
+        return jsonResponse({ error: "Original follow request not found" }, 404);
       }
 
       // 1. Accept the original request
@@ -81,7 +104,7 @@ export async function POST(req: NextRequest) {
         .eq("id", requestId);
 
       if (acceptError) {
-        return NextResponse.json({ error: acceptError.message }, { status: 500 });
+        return jsonResponse({ error: acceptError.message }, 500);
       }
 
       // 2. Automatically create and accept the reverse request (follow back / mutual access)
@@ -114,24 +137,24 @@ export async function POST(req: NextRequest) {
         console.warn("Could not automatically create mutual follow back request:", reverseError.message);
       }
 
-      return NextResponse.json({ message: "Request accepted and mutual follow established" });
+      return jsonResponse({ message: "Request accepted and mutual follow established" });
     }
 
     if (action === "reject") {
       if (!requestId) {
-        return NextResponse.json({ error: "Missing requestId" }, { status: 400 });
+        return jsonResponse({ error: "Missing requestId" }, 400);
       }
       const { error } = await supabaseAdmin
         .from("follow_requests")
         .update({ status: "rejected" })
         .eq("id", requestId);
-      if (error) return NextResponse.json({ error: error.message }, { status: 500 });
-      return NextResponse.json({ message: "Request rejected" });
+      if (error) return jsonResponse({ error: error.message }, 500);
+      return jsonResponse({ message: "Request rejected" });
     }
 
     if (action === "cancel") {
       if (!senderId || !receiverId) {
-        return NextResponse.json({ error: "Missing senderId or receiverId" }, { status: 400 });
+        return jsonResponse({ error: "Missing senderId or receiverId" }, 400);
       }
       const { error } = await supabaseAdmin
         .from("follow_requests")
@@ -139,13 +162,13 @@ export async function POST(req: NextRequest) {
         .eq("senderId", senderId)
         .eq("receiverId", receiverId)
         .eq("status", "pending");
-      if (error) return NextResponse.json({ error: error.message }, { status: 500 });
-      return NextResponse.json({ message: "Request cancelled" });
+      if (error) return jsonResponse({ error: error.message }, 500);
+      return jsonResponse({ message: "Request cancelled" });
     }
 
     if (action === "incoming") {
       if (!receiverId) {
-        return NextResponse.json({ error: "Missing receiverId" }, { status: 400 });
+        return jsonResponse({ error: "Missing receiverId" }, 400);
       }
       const { data, error } = await supabaseAdmin
         .from("follow_requests")
@@ -153,13 +176,13 @@ export async function POST(req: NextRequest) {
         .eq("receiverId", receiverId)
         .eq("status", "pending")
         .order("createdAt", { ascending: false });
-      if (error) return NextResponse.json({ error: error.message }, { status: 500 });
-      return NextResponse.json({ requests: data || [] });
+      if (error) return jsonResponse({ error: error.message }, 500);
+      return jsonResponse({ requests: data || [] });
     }
 
-    return NextResponse.json({ error: "Unknown action" }, { status: 400 });
+    return jsonResponse({ error: "Unknown action" }, 400);
   } catch (err: any) {
     console.error("Follow API error:", err);
-    return NextResponse.json({ error: err.message || "Internal server error" }, { status: 500 });
+    return jsonResponse({ error: err.message || "Internal server error" }, 500);
   }
 }

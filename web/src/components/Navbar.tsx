@@ -359,8 +359,8 @@ export default function Navbar({ children }: { children: React.ReactNode }) {
       <aside className="hidden md:flex flex-col w-[220px] lg:w-[245px] fixed h-screen bg-[#030303] border-r border-primary/10 px-3 py-8 z-40">
         {/* Logo */}
         <Link href="/" className="flex items-center gap-2.5 px-3 mb-10 group">
-          <span className="material-symbols-outlined text-primary text-[32px] drop-shadow-[0_0_10px_rgba(107,255,87,0.5)] group-hover:rotate-180 transition-transform duration-700" style={{ fontVariationSettings: "'FILL' 1" }}>all_inclusive</span>
-          <span className="text-[24px] tracking-widest text-primary font-black uppercase font-sans drop-shadow-[0_0_8px_rgba(107,255,87,0.4)]">Loop</span>
+          <span className="material-symbols-outlined text-primary text-[32px] drop-shadow-[0_0_10px_rgba(255,255,255,0.4)] group-hover:rotate-180 transition-transform duration-700" style={{ fontVariationSettings: "'FILL' 1" }}>all_inclusive</span>
+          <span className="text-[24px] tracking-widest text-primary font-black uppercase font-sans drop-shadow-[0_0_8px_rgba(255,255,255,0.3)]">Loop</span>
         </Link>
 
         {/* Nav Items */}
@@ -384,7 +384,7 @@ export default function Navbar({ children }: { children: React.ReactNode }) {
                 <button key={item.name} onClick={() => setShowNotifications(!showNotifications)}
                   className={`flex items-center gap-4 px-4 py-3 rounded-xl transition-all duration-300 group w-full text-left border ${
                     showNotifications 
-                      ? "text-primary bg-primary/10 border-primary/20 shadow-[0_0_15px_rgba(107,255,87,0.05)]" 
+                      ? "text-primary bg-primary/10 border-primary/20 shadow-[0_0_15px_rgba(255,255,255,0.05)]" 
                       : "text-on-surface-variant hover:text-primary hover:bg-primary/10 border-transparent hover:border-primary/20"
                   }`}>
                   <span className="material-symbols-outlined text-[26px] group-hover:scale-110 transition-transform"
@@ -398,14 +398,14 @@ export default function Navbar({ children }: { children: React.ReactNode }) {
               <Link key={item.name} href={item.href}
                 className={`flex items-center gap-4 px-4 py-3 rounded-xl transition-all duration-300 group relative border ${
                   isActive 
-                    ? "text-primary bg-primary/10 border-primary/25 font-bold shadow-[0_0_15px_rgba(107,255,87,0.05)]" 
+                    ? "text-primary bg-primary/10 border-primary/25 font-bold shadow-[0_0_15px_rgba(255,255,255,0.05)]" 
                     : isSearch 
                       ? "text-primary bg-primary/5 border-primary/10 hover:bg-primary/10" 
                       : "text-on-surface-variant hover:text-primary hover:bg-primary/10 border-transparent hover:border-primary/20"
                 }`}>
                 {/* Profile uses avatar, others use icon */}
                 {item.isProfile ? (
-                  <div className={`w-[26px] h-[26px] rounded-full overflow-hidden border-2 ${isActive ? "border-primary shadow-[0_0_8px_rgba(107,255,87,0.4)]" : "border-transparent"}`}>
+                  <div className={`w-[26px] h-[26px] rounded-full overflow-hidden border-2 ${isActive ? "border-primary shadow-[0_0_8px_rgba(255,255,255,0.3)]" : "border-transparent"}`}>
                     <img src={userAvatar} alt="Profile" className="w-full h-full object-cover" />
                   </div>
                 ) : (
@@ -658,30 +658,30 @@ export default function Navbar({ children }: { children: React.ReactNode }) {
 
         {/* ===== PREMIUM FLOATING MOBILE BOTTOM NAV ===== */}
         <nav
-          className="md:hidden fixed bottom-4 left-4 right-4 bg-black/60 backdrop-blur-2xl border border-primary/20 rounded-2xl flex justify-around items-center h-[62px] z-50 shadow-[0_10px_30px_rgba(0,0,0,0.8),_0_0_20px_rgba(107,255,87,0.05)] transition-all duration-300">
+          className="md:hidden fixed bottom-4 left-4 right-4 bg-black/60 backdrop-blur-2xl border border-primary/20 rounded-2xl flex justify-around items-center h-[62px] z-50 shadow-[0_10px_30px_rgba(0,0,0,0.8),_0_0_20px_rgba(255,255,255,0.04)] transition-all duration-300">
           {mobileItems.map((item) => {
             const isActive = item.href !== "#" && pathname === item.href;
             if (item.action) {
               return (
                 <button key={item.name} onClick={() => setIsCreateOpen(true)}
                   aria-label="Create new pulse"
-                  className="text-primary hover:text-white bg-black border border-primary/40 shadow-[0_0_15px_rgba(107,255,87,0.3)] rounded-full transition-all active:scale-95 duration-200 flex items-center justify-center relative w-12 h-12 -mt-5">
+                  className="text-primary hover:text-white bg-black border border-primary/40 shadow-[0_0_15px_rgba(255,255,255,0.2)] rounded-full transition-all active:scale-95 duration-200 flex items-center justify-center relative w-12 h-12">
                   {renderMobileIcon(item.name, isActive)}
                 </button>
               );
             }
             return (
               <Link key={item.name} href={item.href}
-                className={`transition-all duration-200 flex flex-col items-center justify-center relative w-12 h-12 ${isActive ? "text-primary scale-110" : "text-on-surface-variant hover:text-primary"}`}>
+                className={`transition-all duration-200 flex flex-col items-center justify-center relative w-12 h-12 ${isActive ? "text-primary" : "text-on-surface-variant hover:text-primary"}`}>
                 {item.isProfile ? (
-                  <div className={`w-[26px] h-[26px] rounded-full overflow-hidden border ${isActive ? "border-primary shadow-[0_0_10px_rgba(107,255,87,0.5)]" : "border-transparent"}`}>
+                  <div className={`w-[24px] h-[24px] rounded-full overflow-hidden border ${isActive ? "border-primary" : "border-transparent"}`}>
                     <img src={userAvatar} alt="" className="w-full h-full object-cover" />
                   </div>
                 ) : (
                   renderMobileIcon(item.name, isActive)
                 )}
                 {isActive && (
-                  <span className="w-1.5 h-1.5 bg-primary rounded-full absolute bottom-1 shadow-[0_0_8px_rgba(107,255,87,0.8)]" />
+                  <span className="w-1.5 h-1.5 bg-primary rounded-full absolute bottom-1 shadow-[0_0_8px_rgba(255,255,255,0.6)]" />
                 )}
                 {item.badge && item.badge > 0 ? (
                   <span className="absolute top-1 right-1.5 min-w-[16px] h-4 px-1 bg-[#ff3040] text-white text-[9px] font-bold rounded-full flex items-center justify-center border border-black">

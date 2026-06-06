@@ -117,7 +117,7 @@ export default function ExploreSearch() {
     <div className="pt-20 pb-32 md:py-0 max-w-2xl mx-auto space-y-6">
       {/* Search Bar */}
       <div className="relative">
-        <div className="search-glow neumorphic-inset flex items-center bg-black/60 rounded-full px-5 py-3.5 border border-primary/20 transition-all focus-within:shadow-[0_0_25px_rgba(107,255,87,0.25)] focus-within:border-primary/50">
+        <div className="search-glow neumorphic-inset flex items-center bg-black/60 rounded-full px-5 py-3.5 border border-primary/20 transition-all focus-within:shadow-[0_0_25px_rgba(255,255,255,0.18)] focus-within:border-primary/50">
           <span className="material-symbols-outlined text-primary mr-3 text-[22px]">
             search
           </span>
@@ -211,7 +211,7 @@ export default function ExploreSearch() {
             onClick={() => setActiveCategory(cat)}
             className={`glass-panel px-6 py-2 rounded-full font-sans text-[11px] font-bold tracking-widest whitespace-nowrap active:scale-95 transition-all ${
               activeCategory === cat
-                ? "bg-primary/15 border-primary/40 text-primary shadow-[0_0_15px_rgba(107,255,87,0.2)] active-glow"
+                ? "bg-primary/15 border-primary/40 text-primary shadow-[0_0_15px_rgba(255,255,255,0.15)] active-glow"
                 : "text-on-surface-variant hover:bg-white/10 hover:text-white border-primary/10"
             }`}
           >

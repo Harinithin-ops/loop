@@ -25,7 +25,7 @@ export async function withTimeout<T>(
   let timeoutId: any;
   const timeoutPromise = new Promise<T>((resolve) => {
     timeoutId = setTimeout(() => {
-      logError(`[Timeout] "${label}" timed out after ${timeoutMs}ms. Using fallback.`);
+      logInfo(`[Timeout] "${label}" took longer than ${timeoutMs}ms — using fallback (network may be slow).`);
       resolve(fallbackValue);
     }, timeoutMs);
   });

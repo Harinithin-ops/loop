@@ -63,9 +63,9 @@ export default function AppInitializer() {
         const sessionPromise = supabase.auth.getSession();
         const timeoutPromise = new Promise<null>((resolve) => {
           setTimeout(() => {
-            logError("Supabase getSession timed out after 8s");
+            logInfo("Supabase getSession took too long — continuing without session (network may be slow)");
             resolve(null);
-          }, 8000);
+          }, 12000);
         });
 
         const result = await Promise.race([sessionPromise, timeoutPromise]);
@@ -100,14 +100,23 @@ export default function AppInitializer() {
     const handleResume = async (e: Event) => {
       logInfo("App resume detected — restoring session and checking connectivity");
       try {
-        // Re-check and refresh auth session on resume
-        const { data: { session } } = await supabase.auth.getSession();
-        if (session) {
-          const expiresAt = session.expires_at;
-          const expiresInMs = expiresAt ? expiresAt * 1000 - Date.now() : Infinity;
-          if (expiresInMs < 10 * 60 * 1000) {
-            logInfo("Resume: token near expiry, refreshing...");
-            await supabase.auth.refreshSession();
+        // Re-check and refresh auth session on resume, with timeout protection
+        const sessionPromise = supabase.auth.getSession();
+        const timeoutPromise = new Promise<null>((resolve) =>
+          setTimeout(() => resolve(null), 10000)
+        );
+        const result = await Promise.race([sessionPromise, timeoutPromise]);
+        if (result && "data" in result) {
+          const { data: { session } } = result;
+          if (session) {
+            const expiresAt = session.expires_at;
+            const expiresInMs = expiresAt ? expiresAt * 1000 - Date.now() : Infinity;
+            if (expiresInMs < 10 * 60 * 1000) {
+              logInfo("Resume: token near expiry, refreshing...");
+              supabase.auth.refreshSession().catch((err) => {
+                logError("Resume token refresh failed", err);
+              });
+            }
           }
         }
       } catch (err) {

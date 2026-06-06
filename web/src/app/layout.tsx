@@ -6,6 +6,8 @@ import { ThemeProvider } from "@/app/utils/ThemeProvider";
 import ErrorBoundary from "@/components/ErrorBoundary";
 import NetworkStatus from "@/components/NetworkStatus";
 import AppInitializer from "@/components/AppInitializer";
+import MessageToast from "@/components/MessageToast";
+import ServiceWorkerRegistrar from "@/components/ServiceWorkerRegistrar";
 
 const inter = Inter({
   subsets: ["latin"],
@@ -41,6 +43,10 @@ export default function RootLayout({
           <ThemeProvider>
             <NetworkStatus>
               <AppInitializer />
+              {/* Register Service Worker for Web Push — client-side only */}
+              <ServiceWorkerRegistrar />
+              {/* Global in-app message toast — rendered on every page */}
+              <MessageToast />
               <Navbar>{children}</Navbar>
             </NetworkStatus>
           </ThemeProvider>
