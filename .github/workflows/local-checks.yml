@@ -28,7 +28,7 @@ jobs:
       - run: npm ci --prefix server
       - run: npx --no-install prisma generate
         working-directory: server
-      - run: node node_modules/typescript/bin/tsc --noEmit && npm run lint && npm run build
+      - run: node --test tests/*.test.cjs && node node_modules/typescript/bin/tsc --noEmit && npm run lint && npm run build
         working-directory: web
       - run: node node_modules/typescript/bin/tsc --noEmit
         working-directory: mobile

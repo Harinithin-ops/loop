@@ -99,7 +99,7 @@ export default function ExploreSearch() {
   });
 
   return (
-    <div className="pt-20 pb-32 md:py-0 max-w-2xl mx-auto space-y-6">
+    <div className="w-full space-y-6">
       {/* Search Bar */}
       <div className="relative">
         <div className="search-glow neumorphic-inset flex items-center bg-black/60 rounded-full px-5 py-3.5 border border-primary/20 transition-all focus-within:shadow-[0_0_25px_rgba(255,255,255,0.18)] focus-within:border-primary/50">

@@ -125,14 +125,14 @@ export default function CreatorProfile() {
   const tabIcons: Record<string, string> = { posts: "grid_on", reels: "movie", saved: "bookmark" };
 
   if (loading) return (
-    <div className="pt-32 flex flex-col items-center justify-center space-y-4">
+    <div className="py-16 flex flex-col items-center justify-center space-y-4">
       <span className="material-symbols-outlined animate-spin text-[36px] text-primary">progress_activity</span>
       <p className="text-sm font-semibold text-outline-variant font-label-caps tracking-wider">LOADING PROFILE...</p>
     </div>
   );
 
   if (!currentUser) return (
-    <div className="pt-20 pb-32 md:py-0 max-w-md mx-auto h-[70vh] flex flex-col items-center justify-center">
+    <div className="w-full min-h-[50svh] flex flex-col items-center justify-center">
       <div className="glass-panel p-8 rounded-2xl border border-white/50 shadow-xl text-center space-y-6 w-full">
         <div className="w-16 h-16 bg-primary/10 rounded-full flex items-center justify-center mx-auto text-primary animate-bounce">
           <span className="material-symbols-outlined text-[32px]">person</span>
@@ -147,7 +147,7 @@ export default function CreatorProfile() {
   const gridItems = activeTab === "posts" ? userPosts : activeTab === "reels" ? userReels : [];
 
   return (
-    <div className="pt-20 pb-32 md:py-0 max-w-2xl mx-auto space-y-0">
+    <div className="w-full space-y-0">
       {/* Follow Requests Banner */}
       {incomingRequests.length > 0 && (
         <div className="glass-panel p-4 rounded-lg border border-primary/20 shadow-md mb-4">

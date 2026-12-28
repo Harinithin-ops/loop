@@ -372,14 +372,11 @@ export default function Navbar({ children }: { children: React.ReactNode }) {
 
   const userAvatar = user?.avatar || "/images/avatar_marcus_1779191788520.png";
 
-  const isAuth = ["/login", "/signup", "/forgot-password", "/reset-password"].includes(pathname);
-
-  if (isAuth) return <div className="auth-site"><main id="main-content">{children}</main><SiteFooter /></div>;
 
   return (
     <div className="loop-shell min-h-screen flex flex-col md:flex-row">
       {/* ===== CYBERPUNK FUTURISTIC SIDEBAR ===== */}
-      <aside className="loop-sidebar hidden md:flex flex-col w-[220px] lg:w-[245px] fixed h-screen bg-[#030303] border-r border-primary/10 px-3 py-8 z-40">
+      <aside className="loop-sidebar hidden md:flex flex-col fixed h-screen bg-[#030303] border-r border-primary/10 px-3 py-8 z-40">
         {/* Logo */}
         <Link href="/" className="flex items-center gap-2.5 px-3 mb-10 group">
           <span className="material-symbols-outlined text-primary text-[32px] drop-shadow-[0_0_10px_rgba(255,255,255,0.4)] group-hover:rotate-180 transition-transform duration-700" style={{ fontVariationSettings: "'FILL' 1" }}>all_inclusive</span>
@@ -387,10 +384,9 @@ export default function Navbar({ children }: { children: React.ReactNode }) {
         </Link>
 
         {/* Nav Items */}
-        <nav className="flex-1 flex flex-col gap-1.5">
+        <nav aria-label="Main navigation" className="flex-1 flex flex-col gap-1.5">
           {sidebarItems.map((item) => {
             const isActive = item.href !== "#" && pathname === item.href;
-            const isSearch = item.name === "Search";
 
             // Action buttons (Create, Notifications)
             if (item.action === "create") {
@@ -422,9 +418,7 @@ export default function Navbar({ children }: { children: React.ReactNode }) {
                 className={`flex items-center gap-4 px-4 py-3 rounded-xl transition-all duration-300 group relative border ${
                   isActive 
                     ? "text-primary bg-primary/10 border-primary/25 font-bold shadow-[0_0_15px_rgba(255,255,255,0.05)]" 
-                    : isSearch 
-                      ? "text-primary bg-primary/5 border-primary/10 hover:bg-primary/10" 
-                      : "text-on-surface-variant hover:text-primary hover:bg-primary/10 border-transparent hover:border-primary/20"
+                    : "text-on-surface-variant hover:text-primary hover:bg-primary/10 border-transparent hover:border-primary/20"
                 }`}>
                 {/* Profile uses avatar, others use icon */}
                 {item.isProfile ? (
@@ -494,7 +488,7 @@ export default function Navbar({ children }: { children: React.ReactNode }) {
       </aside>
 
       {/* ===== MAIN CONTENT ===== */}
-      <div className="loop-content flex-1 md:pl-[220px] lg:pl-[245px] flex flex-col min-h-screen">
+      <div data-page={pathname} className="loop-content flex-1 flex flex-col min-h-screen">
         {/* Mobile Header */}
         <header aria-label="Mobile navigation" style={{ transform: hideNav ? "translateY(-120%)" : "translateY(0)" }}
           className="md:hidden fixed top-3 left-3 right-3 rounded-lg border border-white/40 bg-surface-container-lowest/60 backdrop-blur-2xl shadow-xl flex justify-between items-center px-container-margin h-16 z-50 transition-transform duration-300 ease-out">
@@ -503,11 +497,11 @@ export default function Navbar({ children }: { children: React.ReactNode }) {
             <span className="text-[24px] tracking-tighter text-primary font-bold">Loop</span>
           </Link>
           <div className="flex items-center gap-2">
-            <button onClick={() => setShowNotifications(!showNotifications)}
+            <button aria-label="Notifications" aria-expanded={showNotifications} onClick={() => setShowNotifications(!showNotifications)}
               className="w-10 h-10 flex items-center justify-center rounded-full hover:bg-black/5 transition-colors active:scale-95 duration-200 relative">
               <span className="material-symbols-outlined text-on-surface-variant text-[24px]">favorite</span>
             </button>
-            <Link href="/messages" className="w-10 h-10 flex items-center justify-center rounded-full hover:bg-black/5 transition-colors active:scale-95 duration-200 relative">
+            <Link href="/messages" aria-label="Messages" className="w-10 h-10 flex items-center justify-center rounded-full hover:bg-black/5 transition-colors active:scale-95 duration-200 relative">
               <span className="material-symbols-outlined text-on-surface-variant text-[24px]">chat_bubble</span>
               {unreadCount > 0 && (
                 <span className="absolute top-1 right-1 w-4 h-4 bg-[#ff3040] text-white text-[9px] font-bold rounded-full flex items-center justify-center">{unreadCount > 9 ? "9+" : unreadCount}</span>
@@ -523,8 +517,8 @@ export default function Navbar({ children }: { children: React.ReactNode }) {
 
         {/* ===== PREMIUM NOTIFICATIONS DRAWER ===== */}
         {/* Desktop Drawer (slides out next to sidebar) */}
-        <div className={`hidden md:flex flex-col fixed top-0 bottom-0 w-[397px] bg-[#000000] border-r border-[#262626] z-30 transition-transform duration-300 ease-in-out shadow-2xl left-[220px] lg:left-[245px] ${
-          showNotifications ? "translate-x-0" : "-translate-x-full pointer-events-none"
+        <div aria-hidden={!showNotifications} inert={!showNotifications} className={`notification-drawer hidden md:flex flex-col fixed top-0 bottom-0 w-[397px] bg-[#000000] border-r border-[#262626] z-30 transition-transform duration-300 ease-in-out shadow-2xl ${
+          showNotifications ? "translate-x-0" : "invisible -translate-x-full pointer-events-none"
         }`}>
           <div className="flex flex-col h-full pt-8 px-6 pb-4">
             <div className="flex justify-between items-center mb-6">
@@ -609,8 +603,8 @@ export default function Navbar({ children }: { children: React.ReactNode }) {
         </div>
 
         {/* Mobile Bottom Drawer (slides up from bottom) */}
-        <div className={`md:hidden fixed bottom-0 left-0 right-0 max-h-[80vh] bg-[#121212] border-t border-[#262626] rounded-t-[24px] z-50 transition-transform duration-300 ease-in-out flex flex-col ${
-          showNotifications ? "translate-y-0" : "translate-y-full pointer-events-none"
+        <div aria-hidden={!showNotifications} inert={!showNotifications} className={`md:hidden fixed bottom-0 left-0 right-0 max-h-[80vh] bg-[#121212] border-t border-[#262626] rounded-t-[24px] z-50 transition-transform duration-300 ease-in-out flex flex-col ${
+          showNotifications ? "translate-y-0" : "invisible translate-y-full pointer-events-none"
         }`} style={{ paddingBottom: "72px" }}>
           {/* Notch handle */}
           <div className="w-12 h-1.5 bg-white/20 rounded-full mx-auto my-3 flex-shrink-0" onClick={() => setShowNotifications(false)} />
@@ -677,10 +671,10 @@ export default function Navbar({ children }: { children: React.ReactNode }) {
           </div>
         </div>
 
-        <main id="main-content" className="app-main flex-1 md:p-8"><PageHeading />{children}</main><SiteFooter />
+        <main id="main-content" className="app-main flex-1"><PageHeading /><div className="page-body">{children}</div></main><SiteFooter />
 
         {/* ===== PREMIUM FLOATING MOBILE BOTTOM NAV ===== */}
-        <nav
+        <nav aria-label="Mobile navigation"
           className="md:hidden fixed bottom-4 left-4 right-4 bg-black/60 backdrop-blur-2xl border border-primary/20 rounded-2xl flex justify-around items-center h-[62px] z-50 shadow-[0_10px_30px_rgba(0,0,0,0.8),_0_0_20px_rgba(255,255,255,0.04)] transition-all duration-300">
           {mobileItems.map((item) => {
             const isActive = item.href !== "#" && pathname === item.href;
@@ -694,7 +688,7 @@ export default function Navbar({ children }: { children: React.ReactNode }) {
               );
             }
             return (
-              <Link key={item.name} href={item.href}
+              <Link key={item.name} href={item.href} aria-label={item.name} aria-current={isActive ? "page" : undefined}
                 className={`transition-all duration-200 flex flex-col items-center justify-center relative w-12 h-12 ${isActive ? "text-primary" : "text-on-surface-variant hover:text-primary"}`}>
                 {item.isProfile ? (
                   <div className={`w-[24px] h-[24px] rounded-full overflow-hidden border ${isActive ? "border-primary" : "border-transparent"}`}>

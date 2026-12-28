@@ -168,7 +168,7 @@ export default function UserClientPage() {
 
   if (loading) {
     return (
-      <div className="pt-32 flex flex-col items-center justify-center space-y-4">
+      <div className="py-16 flex flex-col items-center justify-center space-y-4">
         <span className="material-symbols-outlined animate-spin text-[36px] text-primary">
           progress_activity
         </span>
@@ -181,7 +181,7 @@ export default function UserClientPage() {
 
   if (!profile) {
     return (
-      <div className="pt-20 pb-32 md:py-0 max-w-md mx-auto h-[70vh] flex flex-col items-center justify-center">
+      <div className="w-full min-h-[50svh] flex flex-col items-center justify-center">
         <div className="glass-panel p-8 rounded-2xl border border-white/50 shadow-xl text-center space-y-6 w-full">
           <div className="w-16 h-16 bg-red-500/10 rounded-full flex items-center justify-center mx-auto text-red-500">
             <span className="material-symbols-outlined text-[32px]">
@@ -206,7 +206,7 @@ export default function UserClientPage() {
   }
 
   return (
-    <div className="pt-20 pb-32 md:py-0 max-w-2xl mx-auto space-y-6">
+    <div className="w-full space-y-6">
       {/* Profile Header Card */}
       <section className="relative neumorphic-card bg-surface-container-lowest rounded-lg overflow-hidden border border-white/40">
         {/* Cover Photo */}

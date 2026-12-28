@@ -1,9 +1,8 @@
 "use client";
 
-import { AuthShowcase } from "@/components/DesignSystem";
 import React, { useState } from "react";
 import { supabase } from "@/app/utils/supabase";
-import { dbService } from "@/app/utils/dbService";
+import { safeReturnPath } from "@/app/utils/authNavigation";
 import Link from "next/link";
 import { useRouter } from "next/navigation";
 
@@ -47,7 +46,7 @@ export default function LoginPage() {
       }
 
       if (data?.user) {
-        router.push("/");
+        router.replace(safeReturnPath(new URLSearchParams(window.location.search).get("next")));
       } else {
         setError("An unknown error occurred during sign in.");
         setLoading(false);
@@ -61,13 +60,11 @@ export default function LoginPage() {
   };
 
   return (
-    <div className="auth-layout"><AuthShowcase />
+    <div className="auth-layout auth-login">
       <div className="auth-form-panel space-y-8">
         <div className="text-center space-y-2">
-          <div className="w-16 h-16 bg-primary/10 rounded-full flex items-center justify-center mx-auto mb-4 border border-primary/20">
-            <span className="material-symbols-outlined text-3xl text-primary">lock</span>
-          </div>
-          <h1 className="text-3xl font-bold font-headline-sm text-on-surface tracking-tight">Welcome back.</h1>
+          <Link href="/login" className="auth-brand">Loop<span className="brand-dot" /></Link>
+          <h1 className="text-3xl font-bold font-headline-sm text-on-surface tracking-tight">Log in to Loop</h1>
           <p className="text-sm text-on-surface-variant">Your people and your ideas, all in one place.</p>
         </div>
 

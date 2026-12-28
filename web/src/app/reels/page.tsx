@@ -114,7 +114,7 @@ export default function ReelsPage() {
 
   if (loading) {
     return (
-      <div className="pt-32 flex flex-col items-center justify-center space-y-4">
+      <div className="py-16 flex flex-col items-center justify-center space-y-4">
         <span className="material-symbols-outlined animate-spin text-[36px] text-primary">progress_activity</span>
         <p className="text-sm font-semibold text-outline-variant font-label-caps tracking-wider">LOADING REELS...</p>
       </div>
@@ -123,7 +123,7 @@ export default function ReelsPage() {
 
   if (reels.length === 0) {
     return (
-      <div className="pt-20 pb-32 md:py-0 max-w-md mx-auto h-[70vh] flex flex-col items-center justify-center">
+      <div className="w-full min-h-[50svh] flex flex-col items-center justify-center">
         <div className="glass-panel p-8 rounded-2xl border border-white/50 shadow-xl text-center space-y-6 w-full">
           <div className="w-16 h-16 bg-primary/10 rounded-full flex items-center justify-center mx-auto text-primary">
             <span className="material-symbols-outlined text-[32px]">movie</span>
@@ -138,16 +138,16 @@ export default function ReelsPage() {
   }
 
   return (
-    <div className="pt-16 pb-24 md:pt-0 md:pb-0 max-w-[480px] mx-auto">
+    <div className="w-full">
       {error && <p role="alert" className="text-sm text-error">{error}</p>}
       {/* Reels vertical scroll container */}
-      <div ref={containerRef} className="snap-y snap-mandatory overflow-y-auto h-[calc(100vh-64px)] no-scrollbar py-2">
+      <div ref={containerRef} className="reels-viewport snap-y snap-mandatory overflow-y-auto no-scrollbar py-2">
         {reels.map((reel, index) => (
           <div
             key={reel.id}
             ref={(el) => { reelRefs.current[index] = el; }}
             data-index={index}
-            className="snap-start h-[calc(100vh-76px)] w-full relative bg-black rounded-2xl border border-primary/20 overflow-hidden mb-4 shadow-[0_10px_35px_rgba(0,0,0,0.9),_0_0_20px_rgba(255,255,255,0.04)]"
+            className="reel-frame snap-start w-full relative bg-black rounded-2xl border border-primary/20 overflow-hidden mb-4 shadow-[0_10px_35px_rgba(0,0,0,0.9),_0_0_20px_rgba(255,255,255,0.04)]"
           >
             {/* Video */}
             <video

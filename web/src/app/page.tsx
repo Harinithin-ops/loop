@@ -228,7 +228,7 @@ export default function HomeFeed() {
   };
 
   return (
-    <div className="pt-20 pb-32 md:py-0 space-y-8 max-w-2xl mx-auto">
+    <div className="w-full space-y-8">
       {/* Pulse Stories Row */}
       <section className="overflow-hidden bg-black/30 backdrop-blur-md p-4 rounded-2xl border border-primary/10 shadow-[0_4px_20px_rgba(0,0,0,0.5)]">
         <div className="flex gap-4 overflow-x-auto pb-2 no-scrollbar scroll-smooth">

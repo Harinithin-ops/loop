@@ -97,7 +97,7 @@ export default function SignupPage() {
               </label>
               <div className="relative">
                 <span className="material-symbols-outlined absolute left-3 top-1/2 -translate-y-1/2 text-on-surface-variant text-sm">badge</span>
-                <input
+                <input aria-label="Full name" autoComplete="name"
                   type="text"
                   value={fullName}
                   onChange={(e) => setFullName(e.target.value)}
@@ -114,7 +114,7 @@ export default function SignupPage() {
               </label>
               <div className="relative">
                 <span className="material-symbols-outlined absolute left-3 top-1/2 -translate-y-1/2 text-on-surface-variant text-sm font-semibold">alternate_email</span>
-                <input
+                <input aria-label="Username" autoComplete="username"
                   type="text"
                   value={username}
                   onChange={(e) => setUsername(e.target.value)}

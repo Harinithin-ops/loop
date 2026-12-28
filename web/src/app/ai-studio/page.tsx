@@ -74,7 +74,7 @@ export default function AiStudio() {
   };
 
   return (
-    <div className="pt-20 pb-32 md:py-0 max-w-2xl mx-auto space-y-6">
+    <div className="w-full space-y-6">
       {aiError && <p role="alert" className="rounded-lg bg-error-container p-3 text-sm text-error">{aiError}</p>}
       {/* AI Assistant Greeting */}
       <section className="glass-panel p-6 rounded-lg border-white/50 relative overflow-hidden shadow-xl bg-white/70">

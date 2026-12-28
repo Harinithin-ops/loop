@@ -1,7 +1,7 @@
 import type { Metadata } from "next";
 import localFont from "next/font/local";
 import "./globals.css";
-import Navbar from "@/components/Navbar";
+import AppShell from "@/components/AppShell";
 import { ThemeProvider } from "@/app/utils/ThemeProvider";
 import ErrorBoundary from "@/components/ErrorBoundary";
 import NetworkStatus from "@/components/NetworkStatus";
@@ -45,7 +45,7 @@ export default function RootLayout({
               <ServiceWorkerRegistrar />
               {/* Global in-app message toast — rendered on every page */}
               <MessageToast />
-              <Navbar>{children}</Navbar>
+              <AppShell>{children}</AppShell>
             </NetworkStatus>
           </ThemeProvider>
         </ErrorBoundary>

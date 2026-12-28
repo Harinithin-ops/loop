@@ -374,7 +374,7 @@ export default function Messages() {
   // ── Loading state ───────────────────────────────────────────────────────────
   if (loading) {
     return (
-      <div className="pt-32 flex flex-col items-center justify-center space-y-4 min-h-[50vh]">
+      <div className="py-16 flex flex-col items-center justify-center space-y-4 min-h-[50vh]">
         <span className="material-symbols-outlined animate-spin text-[36px] text-primary">progress_activity</span>
         <p className="text-xs font-semibold text-primary/60 font-sans tracking-widest">DECRYPTING SECURE FEED...</p>
       </div>
@@ -384,7 +384,7 @@ export default function Messages() {
   // ── Not logged in ───────────────────────────────────────────────────────────
   if (!currentUser) {
     return (
-      <div className="pt-20 pb-32 md:py-0 max-w-md mx-auto h-[70vh] flex flex-col items-center justify-center">
+      <div className="w-full min-h-[50svh] flex flex-col items-center justify-center">
         <div className="glass-panel p-8 rounded-2xl border border-primary/20 shadow-[0_0_30px_rgba(255,255,255,0.08)] text-center space-y-6">
           <div className="w-16 h-16 bg-primary/10 rounded-full flex items-center justify-center mx-auto text-primary animate-pulse">
             <span className="material-symbols-outlined text-[32px]">chat</span>
@@ -402,7 +402,7 @@ export default function Messages() {
   const showPushBanner = isPushSupported() && pushPermission === "default" && !pushBannerDismissed && !!currentUser;
 
   return (
-    <div className="pt-20 pb-32 md:py-0 flex flex-col gap-0 max-w-5xl mx-auto">
+    <div className="w-full flex flex-col gap-0">
 
       {/* Push Permission Banner */}
       {showPushBanner && (
@@ -427,12 +427,12 @@ export default function Messages() {
       )}
 
       {/* Main Layout */}
-      <div className="flex flex-col lg:flex-row gap-6 h-[calc(100vh-130px)] md:h-[calc(100vh-64px)] animate-in fade-in duration-300">
+      <div className="conversation-layout flex flex-col lg:flex-row gap-6 animate-in fade-in duration-300">
 
         {/* ── Sidebar ─────────────────────────────────────────────────────── */}
         <div className={`w-full lg:w-96 flex flex-col h-full bg-transparent overflow-y-auto no-scrollbar pr-2 lg:border-r border-primary/10 ${selectedChatId ? "hidden lg:flex" : "flex"}`}>
           <div className="flex items-center justify-between mb-4 hidden lg:flex">
-            <h2 className="text-xl font-bold tracking-widest uppercase text-primary font-sans">Cyber Messages</h2>
+            <h2 className="text-xl font-bold tracking-widest uppercase text-primary font-sans">Messages</h2>
             {/* Realtime indicator */}
             <div className="flex items-center gap-1.5">
               <div className={`w-2 h-2 rounded-full ${realtimeStatus === "connected" ? "bg-green-400" : realtimeStatus === "error" ? "bg-red-400" : "bg-yellow-400 animate-pulse"}`} />
@@ -474,8 +474,8 @@ export default function Messages() {
               {filteredChats.length === 0 ? (
                 <div className="text-center py-12 space-y-3">
                   <span className="material-symbols-outlined text-white/20 text-[40px]">forum</span>
-                  <p className="text-sm text-white/50 font-bold">No active feeds</p>
-                  <p className="text-xs text-white/30">Connect with creators to exchange secure data packs</p>
+                  <p className="text-sm text-white/50 font-bold">No conversations yet</p>
+                  <p className="text-xs text-white/30">Follow someone to start a conversation.</p>
                   <button onClick={() => setActiveTab("requests")}
                     className="px-4 py-2 bg-primary/10 text-primary border border-primary/20 rounded-full text-xs font-bold hover:bg-primary/20">
                     {incomingRequests.length > 0 ? `View ${incomingRequests.length} Connection Request${incomingRequests.length > 1 ? "s" : ""}` : "View requests"}
@@ -597,7 +597,7 @@ export default function Messages() {
                 <div className="flex flex-col items-center justify-center h-full text-center space-y-3">
                   <span className="material-symbols-outlined text-primary/30 text-[48px] animate-pulse">waving_hand</span>
                   <p className="text-sm text-white/50 font-bold">The conversation starts here.</p>
-                  <p className="text-xs text-white/30 max-w-xs">Say hello to @{activeChat.username} — start transmitting.</p>
+                  <p className="text-xs text-white/30 max-w-xs">Say hello to @{activeChat.username} — start a conversation.</p>
                 </div>
               ) : (
                 activeMessages.map((msg, i) => {
@@ -676,7 +676,7 @@ export default function Messages() {
               <div className="flex gap-2">
                 <button onClick={() => setActiveTab("requests")}
                   className="px-5 py-2.5 bg-primary text-black rounded-xl font-bold text-xs uppercase tracking-wider active:scale-95 transition-all shadow-[0_0_15px_rgba(255,255,255,0.18)] font-sans">
-                  {incomingRequests.length > 0 ? `VIEW ${incomingRequests.length} HANDSHAKE${incomingRequests.length > 1 ? "S" : ""}` : "VIEW HANDSHAKES"}
+                  {incomingRequests.length > 0 ? `VIEW ${incomingRequests.length} HANDSHAKE${incomingRequests.length > 1 ? "S" : ""}` : "VIEW REQUESTS"}
                 </button>
                 <Link href="/explore" className="px-5 py-2.5 bg-black/60 border border-primary/20 text-primary rounded-xl font-bold text-xs uppercase tracking-wider active:scale-95 transition-all font-sans">
                   EXPLORE

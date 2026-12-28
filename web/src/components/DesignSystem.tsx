@@ -6,8 +6,8 @@ import { usePathname } from "next/navigation";
 const pages: Record<string, [string, string]> = {
   "/": ["Your daily loop", "Ideas, people, and moments worth coming back to."],
   "/explore": ["Find your next inspiration", "Discover people and perspectives beyond your feed."],
-  "/messages": ["Good conversations start here", "A little space for the people you connect with."],
-  "/reels": ["A different point of view", "Short films and everyday moments from the community."],
+  "/messages": ["Messages", "A little space for the people you connect with."],
+  "/reels": ["Reels", "Short films and everyday moments from the community."],
   "/ai-studio": ["Make room for a good idea", "A thoughtful set of tools for your next post."],
   "/profile": ["Your corner of Loop", "The things you make. The stories you share."],
 };
@@ -24,9 +24,9 @@ export function PageHeading() {
   </div>;
 }
 
-export function SiteFooter() {
+export function SiteFooter({ account = false }: { account?: boolean }) {
   return <footer className="site-footer"><Link href="/" className="footer-brand">Loop<span>Stay curious. Stay connected.</span></Link>
-    <nav aria-label="Footer"><Link href="/explore">Explore</Link><Link href="/ai-studio">AI Studio</Link><Link href="/profile">Your profile</Link></nav>
+    <nav aria-label="Footer">{account ? <><Link href="/login">Log in</Link><Link href="/signup">Sign up</Link><Link href="/forgot-password">Reset password</Link></> : <><Link href="/explore">Explore</Link><Link href="/ai-studio">AI Studio</Link><Link href="/profile">Your profile</Link></>}</nav>
     <small>© {new Date().getFullYear()} Loop</small>
   </footer>;
 }
