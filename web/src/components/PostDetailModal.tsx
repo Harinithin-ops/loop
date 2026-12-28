@@ -1,7 +1,7 @@
 "use client";
 
 import React, { useState, useEffect, useRef } from "react";
-import { RealPost, RealUser } from "@/app/utils/dbService";
+import { RealPost, RealUser, dbService } from "@/app/utils/dbService";
 import Link from "next/link";
 
 interface Comment {
@@ -30,84 +30,74 @@ export default function PostDetailModal({
   const [newCommentText, setNewCommentText] = useState("");
   const [isLiked, setIsLiked] = useState(false);
   const [likesCount, setLikesCount] = useState(0);
-  const [lastLiker, setLastLiker] = useState<string>("");
+  const [error, setError] = useState("");
+  const [loading, setLoading] = useState(true);
+  const [saving, setSaving] = useState(false);
+  const dialog = useRef<HTMLDialogElement>(null);
   const commentsEndRef = useRef<HTMLDivElement | null>(null);
 
-  // Load REAL comments and likes from localStorage (keyed strictly to post.id)
   useEffect(() => {
-    // ── Comments: start empty, no fake built-in comments ──
-    const rawComments = localStorage.getItem(`loop_real_comments_${post.id}`);
-    if (rawComments) {
-      try { setComments(JSON.parse(rawComments)); } catch { setComments([]); }
-    } else {
-      setComments([]); // always start empty — no fake comments
-    }
+    const element = dialog.current;
+    const previous = document.activeElement;
+    element?.showModal();
+    return () => {
+      element?.close();
+      if (previous instanceof HTMLElement) previous.focus();
+    };
+  }, []);
 
-    // ── Likes ──
-    const likedKey = `loop_post_liked_${post.id}`;
-    const wasLiked = localStorage.getItem(likedKey) === "true";
-    setIsLiked(wasLiked);
-
-    const storedCount = parseInt(localStorage.getItem(`loop_post_likes_count_${post.id}`) || "0", 10);
-    setLikesCount(storedCount > 0 ? storedCount : 0);
-
-    const storedLastLiker = localStorage.getItem(`loop_post_last_liker_${post.id}`) || "";
-    setLastLiker(storedLastLiker);
-  }, [post.id]);
-
-  // Scroll to bottom when comments update
   useEffect(() => {
-    commentsEndRef.current?.scrollIntoView({ behavior: "smooth" });
-  }, [comments]);
+    let active = true;
+    setLoading(true);
+    Promise.all([dbService.getPostComments(post.id), dbService.getReactions("post", [post.id])])
+      .then(([items, reactions]) => {
+        if (!active) return;
+        setComments(items);
+        setIsLiked(reactions[post.id]?.liked ?? false);
+        setLikesCount(reactions[post.id]?.count ?? 0);
+      })
+      .catch(() => { if (active) setError("Could not load post activity."); })
+      .finally(() => { if (active) setLoading(false); });
+    return () => { active = false; };
+  }, [post.id, currentUser?.id]);
 
-  const handleLikeToggle = () => {
-    const nextLiked = !isLiked;
-    setIsLiked(nextLiked);
-    localStorage.setItem(`loop_post_liked_${post.id}`, nextLiked ? "true" : "false");
-
-    const newCount = nextLiked ? likesCount + 1 : Math.max(0, likesCount - 1);
-    setLikesCount(newCount);
-    localStorage.setItem(`loop_post_likes_count_${post.id}`, newCount.toString());
-
-    // Record the last person who liked (the current user)
-    if (nextLiked && currentUser) {
-      const myName = currentUser.username || currentUser.fullName;
-      setLastLiker(myName);
-      localStorage.setItem(`loop_post_last_liker_${post.id}`, myName);
-    } else if (!nextLiked) {
-      // If unliked, show next liker or clear
-      const stored = localStorage.getItem(`loop_post_last_liker_${post.id}`) || "";
-      if (stored === (currentUser?.username || currentUser?.fullName)) {
-        setLastLiker("");
-        localStorage.removeItem(`loop_post_last_liker_${post.id}`);
-      }
+  const handleLikeToggle = async () => {
+    if (!currentUser || saving || loading) return;
+    setSaving(true);
+    setError("");
+    try {
+      await dbService.setReaction("post", post.id, !isLiked);
+      const result = (await dbService.getReactions("post", [post.id]))[post.id];
+      setIsLiked(result?.liked ?? false);
+      setLikesCount(result?.count ?? 0);
+      window.dispatchEvent(new Event("loop_post_activity"));
+    } catch {
+      setError("Could not save your reaction.");
+    } finally {
+      setSaving(false);
     }
   };
 
-  const handleAddComment = (e: React.FormEvent) => {
-    e.preventDefault();
-    if (!newCommentText.trim()) return;
-
-    const newComment: Comment = {
-      id: `${Date.now()}-${Math.random().toString(36).slice(2)}`,
-      authorName: currentUser?.fullName || "Guest User",
-      authorUsername: currentUser?.username || "guest",
-      authorAvatar: currentUser?.avatar || "/images/avatar_marcus_1779191788520.png",
-      text: newCommentText.trim(),
-      createdAt: "Just now",
-    };
-
-    const updated = [...comments, newComment];
-    setComments(updated);
-    // Persist under a "real" key so we never mix with the old fake-comment key
-    localStorage.setItem(`loop_real_comments_${post.id}`, JSON.stringify(updated));
-    setNewCommentText("");
+  const handleAddComment = async (event: React.FormEvent) => {
+    event.preventDefault();
+    if (!currentUser || !newCommentText.trim() || saving) return;
+    setSaving(true);
+    setError("");
+    try {
+      await dbService.addPostComment(post.id, newCommentText);
+      setNewCommentText("");
+      setComments(await dbService.getPostComments(post.id));
+    } catch {
+      setError("Could not save your comment.");
+    } finally {
+      setSaving(false);
+    }
   };
 
   const isOwner = currentUser?.id === post.authorId;
 
   return (
-    <div className="fixed inset-0 bg-black/90 flex items-center justify-center p-2 md:p-6 z-[150] animate-in fade-in duration-200">
+    <dialog ref={dialog} aria-label="Post details" onCancel={event => { event.preventDefault(); onClose(); }} className="fixed inset-0 m-0 h-full w-full max-h-none max-w-none bg-black/90 flex items-center justify-center p-2 md:p-6 z-[150] animate-in fade-in duration-200">
       {/* Backdrop */}
       <div className="absolute inset-0 cursor-default" onClick={onClose} />
 
@@ -225,7 +215,7 @@ export default function PostDetailModal({
             </div>
 
             {/* Real user comments — no fake ones */}
-            {comments.length === 0 ? (
+            {loading ? <p role="status">Loading comments…</p> : comments.length === 0 ? (
               <p className="text-xs text-gray-500 text-center py-4 select-none">
                 No comments yet. Be the first!
               </p>
@@ -260,7 +250,7 @@ export default function PostDetailModal({
               <div className="flex items-center gap-4">
                 {/* Like */}
                 <button
-                  onClick={handleLikeToggle}
+                  onClick={handleLikeToggle} aria-label="Like post" aria-pressed={isLiked} disabled={!currentUser || saving || loading}
                   className="hover:scale-110 active:scale-95 transition-transform"
                 >
                   <span
@@ -290,24 +280,8 @@ export default function PostDetailModal({
               </button>
             </div>
 
-            {/* Like counter — real, with last liker name */}
-            {likesCount > 0 ? (
-              <p className="font-bold text-sm text-white text-left">
-                {lastLiker ? (
-                  <>
-                    Liked by{" "}
-                    <span className="hover:underline cursor-pointer">{lastLiker}</span>
-                    {likesCount > 1 && (
-                      <> and <span className="hover:underline cursor-pointer">{likesCount - 1} others</span></>
-                    )}
-                  </>
-                ) : (
-                  <>{likesCount.toLocaleString()} {likesCount === 1 ? "like" : "likes"}</>
-                )}
-              </p>
-            ) : (
-              <p className="text-sm text-gray-500 text-left">Be the first to like this</p>
-            )}
+            <p className="text-sm text-white">{likesCount.toLocaleString()} {likesCount === 1 ? "like" : "likes"}</p>
+            {error && <p role="alert" className="text-sm text-red-300">{error}</p>}
 
             <span className="text-[10px] text-gray-400 uppercase tracking-wider block">
               {post.createdAt}
@@ -325,7 +299,7 @@ export default function PostDetailModal({
             <input
               id={`cmt-input-${post.id}`}
               type="text"
-              placeholder="Add a comment..."
+              disabled={!currentUser || saving} maxLength={2000} aria-label="Comment" placeholder={currentUser ? "Add a comment…" : "Sign in to comment"}
               value={newCommentText}
               onChange={(e) => setNewCommentText(e.target.value)}
               className="flex-1 bg-transparent text-sm focus:outline-none text-white placeholder-gray-500 py-1"
@@ -340,6 +314,6 @@ export default function PostDetailModal({
           </form>
         </div>
       </div>
-    </div>
+    </dialog>
   );
 }

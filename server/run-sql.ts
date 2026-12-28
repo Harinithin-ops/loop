@@ -1,12 +1,11 @@
 import { PrismaClient } from "@prisma/client";
 
-// Using port 5432 for a direct database connection
-const url = "postgres://postgres.ztxwiifetmyrfrxphcdb:12345678@db.ztxwiifetmyrfrxphcdb.supabase.co:5432/postgres";
-const prisma = new PrismaClient({
-  datasources: {
-    db: { url }
-  }
-});
+// Require an explicit isolated database for diagnostics.
+const url = process.env.LOOP_LOCAL_DATABASE_URL;
+if (!url || !["localhost", "127.0.0.1", "[::1]"].includes(new URL(url).hostname)) {
+  throw new Error("Set LOOP_LOCAL_DATABASE_URL to a local PostgreSQL database.");
+}
+const prisma = new PrismaClient({ datasourceUrl: url });
 
 async function run() {
   console.log("Connecting to PostgreSQL directly...");

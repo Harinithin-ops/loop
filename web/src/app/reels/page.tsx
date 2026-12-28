@@ -8,7 +8,10 @@ export default function ReelsPage() {
   const [reels, setReels] = useState<RealReel[]>([]);
   const [loading, setLoading] = useState(true);
   const [activeIndex, setActiveIndex] = useState(0);
-  const [likedReels, setLikedReels] = useState<Set<string>>(new Set());
+  const [reactions, setReactions] = useState<Record<string, { liked: boolean; count: number }>>({});
+  const [more, setMore] = useState(true);
+  const [paging, setPaging] = useState(false);
+  const [error, setError] = useState("");
   const [currentUser, setCurrentUser] = useState<RealUser | null>(null);
   const containerRef = useRef<HTMLDivElement>(null);
   const reelRefs = useRef<(HTMLDivElement | null)[]>([]);
@@ -21,9 +24,11 @@ export default function ReelsPage() {
           dbService.getActiveUser()
         ]);
         setReels(data);
+        setMore(data.length === 12);
+        setReactions(await dbService.getReactions("reel", data.map(reel => reel.id)));
         setCurrentUser(userObj);
       } catch (err) {
-        console.error("Failed to load reels", err);
+        setError("Could not load reels.");
       } finally {
         setLoading(false);
       }
@@ -59,13 +64,30 @@ export default function ReelsPage() {
     return () => observer.disconnect();
   }, [reels]);
 
-  const handleLike = (reelId: string) => {
-    setLikedReels((prev) => {
-      const next = new Set(prev);
-      if (next.has(reelId)) next.delete(reelId);
-      else next.add(reelId);
-      return next;
-    });
+  const handleLike = async (id: string) => {
+    try {
+      await dbService.setReaction("reel", id, !reactions[id]?.liked);
+      const data = await dbService.getReactions("reel", [id]);
+      setReactions(previous => ({ ...previous, [id]: data[id] ?? { liked: false, count: 0 } }));
+    } catch {
+      setError(currentUser ? "Could not save your reaction." : "Sign in to react.");
+    }
+  };
+
+  const loadMore = async () => {
+    if (paging || !more) return;
+    setPaging(true);
+    try {
+      const data = await dbService.getReels(reels.length);
+      setMore(data.length === 12);
+      setReels(previous => [...new Map([...previous, ...data].map(reel => [reel.id, reel])).values()]);
+      const next = await dbService.getReactions("reel", data.map(reel => reel.id));
+      setReactions(previous => ({ ...previous, ...next }));
+    } catch {
+      setError("Could not load more reels.");
+    } finally {
+      setPaging(false);
+    }
   };
 
   const scrollToReel = (direction: "up" | "down") => {
@@ -106,7 +128,7 @@ export default function ReelsPage() {
           <div className="w-16 h-16 bg-primary/10 rounded-full flex items-center justify-center mx-auto text-primary">
             <span className="material-symbols-outlined text-[32px]">movie</span>
           </div>
-          <h2 className="text-2xl font-bold font-headline-md text-on-surface">No Reels Yet</h2>
+          <h2 className="text-2xl font-bold font-headline-md text-on-surface">{error || "No reels yet"}</h2>
           <p className="text-sm text-on-surface-variant leading-relaxed">
             Be the first to post a reel! Click <strong>Create</strong> in the sidebar and select <strong>Reel</strong>.
           </p>
@@ -117,6 +139,7 @@ export default function ReelsPage() {
 
   return (
     <div className="pt-16 pb-24 md:pt-0 md:pb-0 max-w-[480px] mx-auto">
+      {error && <p role="alert" className="text-sm text-error">{error}</p>}
       {/* Reels vertical scroll container */}
       <div ref={containerRef} className="snap-y snap-mandatory overflow-y-auto h-[calc(100vh-64px)] no-scrollbar py-2">
         {reels.map((reel, index) => (
@@ -128,9 +151,11 @@ export default function ReelsPage() {
           >
             {/* Video */}
             <video
-              src={reel.videoUrl}
+              src={Math.abs(index - activeIndex) <= 1 ? reel.videoUrl : undefined}
+              preload={index === activeIndex ? "auto" : "none"}
               className="w-full h-full object-contain bg-black"
               loop
+              autoPlay={index === activeIndex}
               muted={index !== activeIndex}
               playsInline
               onClick={(e) => {
@@ -173,15 +198,15 @@ export default function ReelsPage() {
             {/* Right side action buttons */}
             <div className="absolute right-3 bottom-20 flex flex-col items-center gap-5.5 z-10 bg-black/40 backdrop-blur-md py-4 px-2 rounded-2xl border border-white/5 shadow-xl">
               {/* Like */}
-              <button onClick={() => handleLike(reel.id)} className="flex flex-col items-center gap-1 active:scale-90 transition-transform">
+              <button onClick={() => handleLike(reel.id)} aria-label="Like reel" aria-pressed={!!reactions[reel.id]?.liked} className="flex flex-col items-center gap-1 active:scale-90 transition-transform">
                 <span
-                  className={`material-symbols-outlined text-[28px] transition-colors drop-shadow-[0_2px_8px_rgba(0,0,0,0.8)] ${likedReels.has(reel.id) ? "text-primary filter drop-shadow-[0_0_8px_rgba(255,255,255,0.5)]" : "text-white hover:text-primary"}`}
-                  style={likedReels.has(reel.id) ? { fontVariationSettings: "'FILL' 1" } : {}}
+                  className={`material-symbols-outlined text-[28px] transition-colors drop-shadow-[0_2px_8px_rgba(0,0,0,0.8)] ${reactions[reel.id]?.liked ? "text-primary filter drop-shadow-[0_0_8px_rgba(255,255,255,0.5)]" : "text-white hover:text-primary"}`}
+                  style={reactions[reel.id]?.liked ? { fontVariationSettings: "'FILL' 1" } : {}}
                 >
                   favorite
                 </span>
                 <span className="text-white/80 text-[10px] font-bold tracking-tight">
-                  {reel.likesCount + (likedReels.has(reel.id) ? 1 : 0)}
+                  {reactions[reel.id]?.count ?? 0}
                 </span>
               </button>
 
@@ -221,6 +246,7 @@ export default function ReelsPage() {
             )}
           </div>
         ))}
+        {more && <button type="button" onClick={loadMore} disabled={paging} className="snap-end p-4 text-primary">{paging ? "Loading…" : "Load more reels"}</button>}
       </div>
 
       {/* Navigation arrows (desktop) */}

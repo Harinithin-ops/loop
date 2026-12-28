@@ -1,5 +1,5 @@
 import type { Metadata } from "next";
-import { Inter } from "next/font/google";
+import localFont from "next/font/local";
 import "./globals.css";
 import Navbar from "@/components/Navbar";
 import { ThemeProvider } from "@/app/utils/ThemeProvider";
@@ -9,10 +9,7 @@ import AppInitializer from "@/components/AppInitializer";
 import MessageToast from "@/components/MessageToast";
 import ServiceWorkerRegistrar from "@/components/ServiceWorkerRegistrar";
 
-const inter = Inter({
-  subsets: ["latin"],
-  variable: "--font-inter",
-});
+const geist = localFont({ src: "./fonts/GeistVF.woff", variable: "--font-inter", weight: "100 900", display: "swap" });
 
 export const metadata: Metadata = {
   title: "Loop - AI Assisted Social Media",
@@ -27,18 +24,19 @@ export default function RootLayout({
   return (
     <html lang="en" data-theme="light" suppressHydrationWarning>
       <head>
+        {/* Material Symbols are shared by all App Router pages. */}
+        {/* eslint-disable-next-line @next/next/no-page-custom-font */}
         <link href="https://fonts.googleapis.com/css2?family=Material+Symbols+Outlined:wght,FILL@100..700,0..1&display=swap" rel="stylesheet" />
         {/* Prevent Android WebView from caching stale pages */}
         <meta httpEquiv="Cache-Control" content="no-cache, no-store, must-revalidate" />
         <meta httpEquiv="Pragma" content="no-cache" />
         <meta httpEquiv="Expires" content="0" />
-        {/* Mobile viewport optimizations */}
-        <meta name="viewport" content="width=device-width, initial-scale=1.0, maximum-scale=1.0, user-scalable=no, viewport-fit=cover" />
         {/* Prevent tap highlight on Android */}
         <meta name="mobile-web-app-capable" content="yes" />
         <meta name="theme-color" content="#000000" />
       </head>
-      <body className={`${inter.variable} font-sans antialiased`}>
+      <body className={`${geist.variable} font-sans antialiased`}>
+        <a href="#main-content" className="skip-link">Skip to content</a>
         <ErrorBoundary>
           <ThemeProvider>
             <NetworkStatus>

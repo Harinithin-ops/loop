@@ -1,0 +1,40 @@
+name: Local checks
+on: [push, pull_request]
+permissions:
+  contents: read
+jobs:
+  checks:
+    runs-on: ubuntu-latest
+    services:
+      postgres:
+        image: postgres:17
+        env:
+          POSTGRES_DB: loop_test
+          POSTGRES_PASSWORD: loop_fixture
+        ports:
+          - 5432:5432
+        options: --health-cmd pg_isready --health-interval 5s --health-timeout 3s --health-retries 10
+    env:
+      NEXT_PUBLIC_SUPABASE_URL: http://127.0.0.1:54321
+      NEXT_PUBLIC_SUPABASE_ANON_KEY: local-fixture
+      NEXT_TELEMETRY_DISABLED: '1'
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-node@v4
+        with:
+          node-version: '22'
+      - run: npm ci --prefix web
+      - run: npm ci --prefix mobile
+      - run: npm ci --prefix server
+      - run: npx --no-install prisma generate
+        working-directory: server
+      - run: node node_modules/typescript/bin/tsc --noEmit && npm run lint && npm run build
+        working-directory: web
+      - run: node node_modules/typescript/bin/tsc --noEmit
+        working-directory: mobile
+      - run: node node_modules/typescript/bin/tsc --noEmit && npm test
+        working-directory: server
+      - run: |
+          PGPASSWORD=loop_fixture psql -h 127.0.0.1 -U postgres -d loop_test -v ON_ERROR_STOP=1 -f tests/sql/setup.sql \
+            -f supabase_messages_fix.sql -f supabase_rls_all_tables_fix.sql \
+            -f supabase_request_limits.sql -f supabase_social_consistency.sql -f tests/sql/permissions.sql

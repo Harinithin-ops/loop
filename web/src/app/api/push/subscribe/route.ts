@@ -19,12 +19,16 @@ export async function POST(request: Request) {
       typeof subscription.keys?.auth !== "string"
     ) return privateJson({ error: "Invalid subscription" }, 400);
 
-    const { error } = await auth.supabase.rpc("loop_register_push_subscription", {
+    const { data, error } = await auth.supabase.rpc("loop_register_push_subscription", {
       subscription_endpoint: subscription.endpoint,
       subscription_p256dh: subscription.keys.p256dh,
       subscription_auth: subscription.keys.auth,
     });
     if (error) return privateDatabaseError(error);
+    if (data === "forbidden") return privateJson({ error: "Forbidden" }, 403);
+    if (data === "rate_limit") return privateJson({ error: "Try again in a minute." }, 429);
+    if (data === "subscription_limit") return privateJson({ error: "Push subscription limit reached." }, 429);
+    if (data !== "registered") return privateJson({ error: "Push registration unavailable." }, 503);
     return privateJson({ success: true });
   } catch {
     return privateJson({ error: "Unable to save the subscription" }, 500);

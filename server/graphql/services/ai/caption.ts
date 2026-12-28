@@ -1,10 +1,8 @@
+import { GraphQLError } from "graphql";
 /**
  * AI Image Caption Generator Service
  * Model: Salesforce/blip-image-captioning-base via Hugging Face Inference API
  */
-
-import dotenv from 'dotenv';
-dotenv.config();
 
 const HF_API_KEY = process.env.HF_API_KEY;
 const MODEL_URL = 'https://router.huggingface.co/hf-inference/models/Salesforce/blip-image-captioning-base';
@@ -20,14 +18,7 @@ export interface ImageCaptionResult {
  * @param imageBuffer Raw image data or image URL
  */
 export async function generateImageCaption(imageBuffer: Buffer): Promise<ImageCaptionResult> {
-  if (!HF_API_KEY) {
-    console.warn("HF_API_KEY is not defined. Returning dummy caption.");
-    return {
-      caption: "A beautiful creative post on Loop.",
-      hashtags: ["#LoopCreative", "#AIStudio"],
-      emojis: ["✨", "🎨"]
-    };
-  }
+  if (!HF_API_KEY) throw new GraphQLError("AI is temporarily unavailable", { extensions: { code: "SERVICE_UNAVAILABLE" } });
 
   try {
     const response = await fetch(MODEL_URL, {
@@ -35,6 +26,7 @@ export async function generateImageCaption(imageBuffer: Buffer): Promise<ImageCa
         Authorization: `Bearer ${HF_API_KEY}`,
         'Content-Type': 'application/octet-stream',
       },
+      signal: AbortSignal.timeout(8000),
       method: 'POST',
       body: imageBuffer as any,
     });
@@ -67,12 +59,7 @@ export async function generateImageCaption(imageBuffer: Buffer): Promise<ImageCa
     }
 
     throw new Error("Invalid response format from caption model");
-  } catch (error) {
-    console.error('Error in generateImageCaption:', error);
-    return {
-      caption: "Explore creativity on Loop.",
-      hashtags: ["#LoopSocial", "#Creativity"],
-      emojis: ["🎨", "🌟"]
-    };
+  } catch {
+    throw new GraphQLError("AI is temporarily unavailable", { extensions: { code: "SERVICE_UNAVAILABLE" } });
   }
 }

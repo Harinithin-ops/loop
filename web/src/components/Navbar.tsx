@@ -1,5 +1,6 @@
 "use client";
 
+import { PageHeading, SiteFooter } from "./DesignSystem";
 import React, { useState, useEffect, useRef, useCallback } from "react";
 import Link from "next/link";
 import { usePathname } from "next/navigation";
@@ -74,7 +75,8 @@ const renderMobileIcon = (name: string, isActive: boolean) => {
 };
 
 export default function Navbar({ children }: { children: React.ReactNode }) {
-  const pathname = usePathname();
+  const route = usePathname();
+  const pathname = route.length > 1 && route.endsWith("/") ? route.slice(0, -1) : route;
   const [hideNav, setHideNav] = useState(false);
   const [lastScrollTop, setLastScrollTop] = useState(0);
   const [showNotifications, setShowNotifications] = useState(false);
@@ -175,21 +177,6 @@ export default function Navbar({ children }: { children: React.ReactNode }) {
       }
     });
 
-    // Realtime notifications live sync
-    const notifChannel = supabase
-      .channel("notifications_live")
-      .on(
-        "postgres_changes",
-        { event: "*", schema: "public", table: "notifications" },
-        async () => {
-          try {
-            const data = await dbService.getNotifications();
-            setNotifications(data);
-          } catch {}
-        }
-      )
-      .subscribe();
-
     window.addEventListener("loop_auth_changed", checkUser);
 
     // App resume handler — re-check auth when app comes back from background
@@ -220,7 +207,6 @@ export default function Navbar({ children }: { children: React.ReactNode }) {
 
     return () => {
       subscription.unsubscribe();
-      supabase.removeChannel(notifChannel);
       window.removeEventListener("loop_auth_changed", checkUser);
       window.removeEventListener("loop_app_resume", handleAppResume);
       window.removeEventListener("loop_open_create_story", handleOpenCreateStory);
@@ -328,11 +314,12 @@ export default function Navbar({ children }: { children: React.ReactNode }) {
       // Upload file if selected from system
       if (selectedFile) {
         setUploadProgress("Uploading...");
-        const folder = selectedFile.type.startsWith("video/") ? "reels" : createType === "story" ? "stories" : "posts";
+        const folder = createType === "story" ? "stories" : createType === "reel" ? "reels" : "posts";
         mediaUrl = await uploadFileToStorage(selectedFile, folder);
         setUploadProgress("");
       }
 
+      if (createType === "story" && !selectedFile) throw new Error("Select a file for your story.");
       if (!mediaUrl) throw new Error("Please select a file or provide a URL.");
 
       if (createType === "post") {
@@ -385,10 +372,14 @@ export default function Navbar({ children }: { children: React.ReactNode }) {
 
   const userAvatar = user?.avatar || "/images/avatar_marcus_1779191788520.png";
 
+  const isAuth = ["/login", "/signup", "/forgot-password", "/reset-password"].includes(pathname);
+
+  if (isAuth) return <div className="auth-site"><main id="main-content">{children}</main><SiteFooter /></div>;
+
   return (
-    <div className="min-h-screen flex flex-col md:flex-row bg-[#fbf8ff]">
+    <div className="loop-shell min-h-screen flex flex-col md:flex-row">
       {/* ===== CYBERPUNK FUTURISTIC SIDEBAR ===== */}
-      <aside className="hidden md:flex flex-col w-[220px] lg:w-[245px] fixed h-screen bg-[#030303] border-r border-primary/10 px-3 py-8 z-40">
+      <aside className="loop-sidebar hidden md:flex flex-col w-[220px] lg:w-[245px] fixed h-screen bg-[#030303] border-r border-primary/10 px-3 py-8 z-40">
         {/* Logo */}
         <Link href="/" className="flex items-center gap-2.5 px-3 mb-10 group">
           <span className="material-symbols-outlined text-primary text-[32px] drop-shadow-[0_0_10px_rgba(255,255,255,0.4)] group-hover:rotate-180 transition-transform duration-700" style={{ fontVariationSettings: "'FILL' 1" }}>all_inclusive</span>
@@ -503,9 +494,9 @@ export default function Navbar({ children }: { children: React.ReactNode }) {
       </aside>
 
       {/* ===== MAIN CONTENT ===== */}
-      <div className="flex-1 md:pl-[220px] lg:pl-[245px] flex flex-col min-h-screen">
+      <div className="loop-content flex-1 md:pl-[220px] lg:pl-[245px] flex flex-col min-h-screen">
         {/* Mobile Header */}
-        <header style={{ transform: hideNav ? "translateY(-120%)" : "translateY(0)" }}
+        <header aria-label="Mobile navigation" style={{ transform: hideNav ? "translateY(-120%)" : "translateY(0)" }}
           className="md:hidden fixed top-3 left-3 right-3 rounded-lg border border-white/40 bg-surface-container-lowest/60 backdrop-blur-2xl shadow-xl flex justify-between items-center px-container-margin h-16 z-50 transition-transform duration-300 ease-out">
           <Link href="/" className="flex items-center gap-2">
             <span className="material-symbols-outlined text-primary text-[28px]" style={{ fontVariationSettings: "'FILL' 1" }}>all_inclusive</span>
@@ -686,7 +677,7 @@ export default function Navbar({ children }: { children: React.ReactNode }) {
           </div>
         </div>
 
-        <main className="flex-1 md:p-8">{children}</main>
+        <main id="main-content" className="app-main flex-1 md:p-8"><PageHeading />{children}</main><SiteFooter />
 
         {/* ===== PREMIUM FLOATING MOBILE BOTTOM NAV ===== */}
         <nav

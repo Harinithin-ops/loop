@@ -21,7 +21,7 @@ export interface RealStory { id: string; mediaUrl: string; userId: string; userN
 export interface RealReel { id: string; videoUrl: string; caption: string; userId: string; userName: string; userUsername: string; userAvatar: string; likesCount: number; createdAt: string; }
 export interface RealMessage { id: string; senderId: string; senderName: string; senderAvatar: string; text: string; createdAt: string; isRead: boolean; }
 export interface RealNotification { id: string; receiverId: string; senderId: string; senderName: string; senderUsername: string; senderAvatar: string; type: "like_post" | "like_reel" | "comment_post" | "follow_request"; relatedId?: string; content?: string; isRead: boolean; createdAt: string; }
-export interface RealChat { id: string; name: string; username: string; avatar: string; messages: RealMessage[]; unreadCount: number; lastMessageTime: string; }
+export interface RealChat { connected: boolean; id: string; name: string; username: string; avatar: string; messages: RealMessage[]; unreadCount: number; lastMessageTime: string; }
 export interface UserProfile { id: string; email: string; fullName: string; username: string; avatar: string; bio: string; followerCount: number; followingCount: number; postCount: number; gmail?: string; }
 export interface FollowRequest { id: string; senderId: string; senderName: string; senderUsername: string; senderAvatar: string; status: "pending" | "accepted" | "rejected"; createdAt: string; }
 export type FollowStatus = "none" | "pending" | "accepted" | "following";
@@ -42,15 +42,6 @@ const aGet = async (key: string) => { try { return await AsyncStorage.getItem(ke
 const aSet = async (key: string, val: string) => { try { await AsyncStorage.setItem(key, val); } catch {} };
 const aRemove = async (key: string) => { try { await AsyncStorage.removeItem(key); } catch {} };
 
-const getLocalStories = async (): Promise<RealStory[]> => {
-  const raw = await aGet("loop_local_stories");
-  return raw ? JSON.parse(raw) : [];
-};
-const saveLocalStories = async (stories: RealStory[]) => {
-  await aSet("loop_local_stories", JSON.stringify(stories));
-};
-
-// ===================== PROFILE CACHE =====================
 const profileCache = new Map<string, { name: string; username: string; avatar: string; bio: string; gmail: string }>();
 
 const getProfile = async (userId: string) => {
@@ -60,7 +51,7 @@ const getProfile = async (userId: string) => {
   let dbProfile = null;
   if (isValidUUID(userId)) {
     try {
-      const { data } = await supabase.from("profiles").select("*").eq("id", userId).single();
+      const { data } = await supabase.from("profiles").select("id, full_name, username, avatar_url, bio").eq("id", userId).single();
       dbProfile = data;
     } catch {}
   }
@@ -69,7 +60,7 @@ const getProfile = async (userId: string) => {
     username: dbProfile?.username || "",
     avatar: localAvatar || dbProfile?.avatar_url || "https://ui-avatars.com/api/?name=User&background=4F6BFF&color=fff",
     bio: dbProfile?.bio || "",
-    gmail: dbProfile?.gmail || "",
+    gmail: "",
   };
   profileCache.set(userId, result);
   return result;
@@ -89,12 +80,16 @@ const setStoredActiveUser = async (user: RealUser | null) => {
 
 // ===================== STORAGE UPLOAD =====================
 export async function uploadFileToStorage(uri: string, folder: string, mimeType: string): Promise<string> {
+  const { data: { session } } = await supabase.auth.getSession();
+  if (!session) throw new Error("Sign in to upload media.");
   const ext = uri.split(".").pop() || "jpg";
-  const fileName = `${folder}/${Date.now()}_${Math.random().toString(36).substring(2, 8)}.${ext}`;
+  const fileName = `${session.user.id}/${folder}/${Date.now()}_${Math.random().toString(36).substring(2, 8)}.${ext}`;
   const formData = new FormData();
   formData.append("file", { uri, name: fileName, type: mimeType } as any);
-  const { data, error } = await supabase.storage.from("media").upload(fileName, formData, { contentType: mimeType });
+  const bucket = folder === "stories" ? "story-media" : "media";
+  const { data, error } = await supabase.storage.from(bucket).upload(fileName, formData, { contentType: mimeType });
   if (error) throw new Error("Upload failed: " + error.message);
+  if (bucket === "story-media") return data.path;
   const { data: urlData } = supabase.storage.from("media").getPublicUrl(data.path);
   return urlData.publicUrl;
 }
@@ -117,7 +112,68 @@ async function changeFollowRequest(action: string, id: string): Promise<boolean>
   return !error && (!byRequest || !!data);
 }
 
+type ChatMessageRow = {
+  id: string;
+  senderId: string;
+  content: string;
+  createdAt: string;
+  isRead: boolean | null;
+  status: "sent" | "delivered" | "read" | null;
+};
+type ChatListRow = {
+  partner_id: string;
+  name: string | null;
+  username: string | null;
+  avatar: string | null;
+  connected: boolean;
+  unread: number | string;
+  latest_at: string | null;
+  messages: ChatMessageRow[];
+};
+
 export const dbService = {
+  async getReactions(type: "post" | "reel", ids: string[]): Promise<Record<string, { count: number; liked: boolean }>> {
+    if (ids.length === 0) return {};
+    const { data, error } = await supabase.rpc("loop_reaction_counts", { item_type: type, item_ids: ids });
+    if (error) throw error;
+    return Object.fromEntries((data as { item_id: string; likes: number | string; liked: boolean }[])
+      .map(row => [row.item_id, { count: Number(row.likes), liked: row.liked }]));
+  },
+
+  async setReaction(type: "post" | "reel", itemId: string, liked: boolean): Promise<void> {
+    const userId = await getSignedInUserId();
+    if (!userId) throw new Error("Sign in to react.");
+    const table = supabase.from(type === "post" ? "post_reactions" : "reel_reactions");
+    const { error } = liked
+      ? await table.upsert({ item_id: itemId, user_id: userId }, { ignoreDuplicates: true })
+      : await table.delete().eq("item_id", itemId).eq("user_id", userId);
+    if (error) throw error;
+  },
+
+  async getPostComments(postId: string) {
+    const { data, error } = await supabase.from("post_comments").select("id, author_id, content, created_at")
+      .eq("post_id", postId).order("created_at", { ascending: false }).order("id", { ascending: false }).limit(50);
+    if (error) throw error;
+    return Promise.all((data ?? []).reverse().map(async comment => {
+      const author = await getProfile(comment.author_id);
+      return {
+        id: comment.id,
+        authorName: author.name,
+        authorUsername: author.username,
+        authorAvatar: author.avatar,
+        text: comment.content,
+        createdAt: new Date(comment.created_at).toLocaleString(),
+      };
+    }));
+  },
+
+  async addPostComment(postId: string, content: string): Promise<void> {
+    const userId = await getSignedInUserId();
+    if (!userId) throw new Error("Sign in to comment.");
+    const { error } = await supabase.from("post_comments").insert({ post_id: postId, author_id: userId, content: content.trim() });
+    if (error) throw error;
+  },
+
   // AUTH
   async getActiveUser(): Promise<RealUser | null> {
     if (cachedActiveUser) return cachedActiveUser;
@@ -130,6 +186,7 @@ export const dbService = {
           return stored;
         }
         const profile = await getProfile(session.user.id);
+        const { data: contact } = await supabase.rpc("loop_own_contact");
         const userObj: RealUser = {
           id: session.user.id,
           email: session.user.email || "",
@@ -137,7 +194,7 @@ export const dbService = {
           username: profile.username || session.user.email?.split("@")[0] || "user",
           avatar: profile.avatar,
           bio: profile.bio || "",
-          gmail: profile.gmail || session.user.email || "",
+          gmail: typeof contact === "string" ? contact : session.user.email || "",
         };
         await setStoredActiveUser(userObj);
         cachedActiveUser = userObj;
@@ -200,10 +257,10 @@ export const dbService = {
     let data = null;
     try {
       if (isValidUUID(username)) {
-        const res = await supabase.from("profiles").select("*").eq("id", username).maybeSingle();
+        const res = await supabase.from("profiles").select("id, full_name, username, avatar_url, bio").eq("id", username).maybeSingle();
         data = res?.data;
       } else {
-        const res = await supabase.from("profiles").select("*").ilike("username", username).maybeSingle();
+        const res = await supabase.from("profiles").select("id, full_name, username, avatar_url, bio").ilike("username", username).maybeSingle();
         data = res?.data;
       }
     } catch {}
@@ -212,21 +269,21 @@ export const dbService = {
     const followingCount = await this.getFollowingCount(data.id);
     let postCount = 0;
     try { const r = await supabase.from("posts").select("*", { count: "exact", head: true }).eq("authorId", data.id); postCount = r.count || 0; } catch {}
-    return { id: data.id, email: data.gmail || "", fullName: data.full_name || data.username || "User", username: data.username || "", avatar: data.avatar_url || "https://ui-avatars.com/api/?name=User&background=4F6BFF&color=fff", bio: data.bio || "", followerCount, followingCount, postCount, gmail: data.gmail || "" };
+    return { id: data.id, email: "", fullName: data.full_name || data.username || "User", username: data.username || "", avatar: data.avatar_url || "https://ui-avatars.com/api/?name=User&background=4F6BFF&color=fff", bio: data.bio || "", followerCount, followingCount, postCount, gmail: "" };
   },
 
   async searchUsers(query: string): Promise<Array<{ id: string; fullName: string; username: string; avatar: string }>> {
     if (!query.trim()) return [];
     const clean = query.toLowerCase().replace("@", "").trim();
-    const { data } = await supabase.from("profiles").select("*").or(`username.ilike.%${clean}%,full_name.ilike.%${clean}%`).limit(20);
+    const { data } = await supabase.from("profiles").select("id, full_name, username, avatar_url, bio").or(`username.ilike.%${clean}%,full_name.ilike.%${clean}%`).limit(20);
     return (data || [])
       .filter((p: any) => p.username && p.username.trim().length > 0)
       .map((p: any) => ({ id: p.id, fullName: p.full_name || p.username || "User", username: p.username || "", avatar: p.avatar_url || "https://ui-avatars.com/api/?name=User&background=4F6BFF&color=fff" }));
   },
 
   // POSTS
-  async getPosts(): Promise<RealPost[]> {
-    const { data, error } = await supabase.from("posts").select("*").order("createdAt", { ascending: false });
+  async getPosts(offset = 0): Promise<RealPost[]> {
+    const { data, error } = await supabase.from("posts").select("*").order("createdAt", { ascending: false }).order("id", { ascending: false }).range(offset, offset + 23);
     if (error || !data) return [];
     return Promise.all(data.map(async (p: any) => {
       const profile = await getProfile(p.authorId);
@@ -250,43 +307,56 @@ export const dbService = {
   },
 
   async deletePost(postId: string): Promise<boolean> {
-    const { error } = await supabase.from("posts").delete().eq("id", postId);
-    return !error;
+    const { data, error } = await supabase.from("posts").delete().eq("id", postId).select("id");
+    return !error && !!data?.length;
   },
 
   // STORIES
-  async getStories(): Promise<RealStory[]> {
-    let dbStories: any[] = [];
-    try {
-      const { data } = await supabase.from("stories").select("*").gt("expiresAt", new Date().toISOString()).order("createdAt", { ascending: false });
-      if (data) dbStories = data;
-    } catch {}
-    const mapped = await Promise.all(dbStories.map(async (s: any) => {
-      const profile = await getProfile(s.userId);
-      return { id: s.id, mediaUrl: s.mediaUrl, userId: s.userId, userName: profile.name, userUsername: profile.username, userAvatar: profile.avatar, expiresAt: s.expiresAt, createdAt: s.createdAt };
+  async getStories(userId?: string): Promise<RealStory[]> {
+    let query = supabase.from("stories").select("id, mediaUrl, userId, expiresAt, createdAt")
+      .gt("expiresAt", new Date().toISOString()).order("createdAt", { ascending: !!userId }).limit(50);
+    if (userId) query = query.eq("userId", userId);
+    const { data, error } = await query;
+    if (error) throw error;
+    return Promise.all((data ?? []).map(async story => {
+      const profile = await getProfile(story.userId);
+      return {
+        ...story,
+        userName: profile.name,
+        userUsername: profile.username,
+        userAvatar: profile.avatar,
+      };
     }));
-    const local = await getLocalStories();
-    const seen = new Set(local.map(s => s.id));
-    for (const s of mapped) { if (!seen.has(s.id)) { local.push(s); seen.add(s.id); } }
-    const now = Date.now();
-    return local.filter(s => new Date(s.expiresAt).getTime() > now).sort((a, b) => new Date(b.createdAt).getTime() - new Date(a.createdAt).getTime());
   },
 
-  async addStory(mediaUrl: string): Promise<RealStory | null> {
-    const user = await this.getActiveUser();
-    if (!user) return null;
-    const expiresAt = new Date(Date.now() + 86400000).toISOString();
-    const id = generateUUID();
-    const story: RealStory = { id, mediaUrl, userId: user.id, userName: user.fullName, userUsername: user.username, userAvatar: user.avatar, expiresAt, createdAt: new Date().toISOString() };
-    const local = await getLocalStories();
-    await saveLocalStories([story, ...local]);
-    try { await supabase.from("stories").insert({ id, mediaUrl, userId: user.id, expiresAt }); } catch {}
-    return story;
+  async getStoryMedia(story: RealStory): Promise<string> {
+    if (Date.parse(story.expiresAt) <= Date.now()) throw new Error("This story has expired.");
+    // Legacy records may still reference public media URLs.
+    if (/^https:\/\//i.test(story.mediaUrl)) return story.mediaUrl;
+    const { data: { session } } = await supabase.auth.getSession();
+    if (!session) throw new Error("Sign in to view stories.");
+    const response = await fetch(getBaseApiUrl() + "/api/stories/media/", {
+      method: "POST",
+      headers: { "Content-Type": "application/json", Authorization: `Bearer ${session.access_token}` },
+      body: JSON.stringify({ id: story.id }),
+    });
+    const result = await response.json();
+    if (!response.ok || typeof result.url !== "string") throw new Error(result.error || "Could not load story.");
+    return result.url;
+  },
+
+  async addStory(mediaUrl: string): Promise<boolean> {
+    const userId = await getSignedInUserId();
+    if (!userId) return false;
+    const { error } = await supabase.from("stories").insert({
+      id: generateUUID(), mediaUrl, userId, expiresAt: new Date(Date.now() + 86_400_000).toISOString(),
+    });
+    return !error;
   },
 
   // REELS
-  async getReels(): Promise<RealReel[]> {
-    const { data, error } = await supabase.from("reels").select("*").order("createdAt", { ascending: false });
+  async getReels(offset = 0): Promise<RealReel[]> {
+    const { data, error } = await supabase.from("reels").select("*").order("createdAt", { ascending: false }).order("id", { ascending: false }).range(offset, offset + 11);
     if (error || !data) return [];
     return Promise.all(data.map(async (r: any) => {
       const profile = await getProfile(r.userId);
@@ -312,8 +382,8 @@ export const dbService = {
   async deleteReel(reelId: string): Promise<boolean> {
     const user = await this.getActiveUser();
     if (!user) return false;
-    const { error } = await supabase.from("reels").delete().eq("id", reelId).eq("userId", user.id);
-    return !error;
+    const { data, error } = await supabase.from("reels").delete().eq("id", reelId).eq("userId", user.id).select("id");
+    return !error && !!data?.length;
   },
 
   // FOLLOW SYSTEM
@@ -377,36 +447,58 @@ export const dbService = {
     }));
   },
 
-  async getChats(): Promise<RealChat[]> {
+  async getChats(openPartner?: string): Promise<RealChat[]> {
     const user = await this.getActiveUser();
     if (!user || user.id !== await getSignedInUserId()) return [];
-    try {
-      const { data: followData } = await supabase.from("follow_requests").select("*").or(`senderId.eq.${user.id},receiverId.eq.${user.id}`).eq("status", "accepted");
-      if (!followData || followData.length === 0) return [];
-      const chatUserIds = [...new Set(followData.map((f: any) => f.senderId === user.id ? f.receiverId : f.senderId))];
-      const chats: RealChat[] = [];
-      for (const partnerId of chatUserIds) {
-        const profile = await getProfile(partnerId as string);
-        
-        const { data } = await supabase.from("messages").select("id, senderId, content, createdAt, isRead")
-          .or(`and(senderId.eq.${user.id},receiverId.eq.${partnerId}),and(senderId.eq.${partnerId},receiverId.eq.${user.id})`)
-          .order("createdAt", { ascending: false }).limit(50);
-        const messages: RealMessage[] = (data ?? []).reverse().map(message => ({
-          id: message.id,
-          senderId: message.senderId,
-          senderName: message.senderId === user.id ? user.fullName : profile.name,
-          senderAvatar: message.senderId === user.id ? user.avatar : profile.avatar,
-          text: message.content,
-          createdAt: message.createdAt,
-          isRead: message.isRead ?? false,
-        }));
-        const unread = messages.filter(message => message.senderId !== user.id && !message.isRead).length;
-        chats.push({ id: partnerId as string, name: profile.name, username: profile.username, avatar: profile.avatar, messages, unreadCount: unread, lastMessageTime: messages[messages.length - 1]?.createdAt || new Date().toISOString() });
-      }
-      return chats.sort((a, b) => new Date(b.lastMessageTime).getTime() - new Date(a.lastMessageTime).getTime());
-    } catch (e) {
-      console.error("getChats error:", e);
-      return [];
+    const { data, error } = await supabase.rpc("loop_chat_list", { open_partner: openPartner ?? null });
+    if (error) throw error;
+    const mapMessage = (message: ChatMessageRow, partner: { name: string; avatar: string }): RealMessage => ({
+      id: message.id,
+      senderId: message.senderId,
+      senderName: message.senderId === user.id ? user.fullName : partner.name,
+      senderAvatar: message.senderId === user.id ? user.avatar : partner.avatar,
+      text: message.content,
+      createdAt: message.createdAt,
+      isRead: message.isRead ?? false,
+    });
+    return (data as ChatListRow[]).map(row => {
+      const partner = { name: row.name || row.username || "User", avatar: row.avatar || "" };
+      return {
+        ...partner,
+        id: row.partner_id,
+        username: row.username || "",
+        connected: row.connected,
+        messages: row.messages.map(message => mapMessage(message, partner)),
+        unreadCount: Number(row.unread),
+        lastMessageTime: row.latest_at || "",
+      };
+    });
+  },
+
+  async getOlderMessages(chat: RealChat, cursor: RealMessage): Promise<RealMessage[]> {
+    const user = await this.getActiveUser();
+    if (!user || user.id !== await getSignedInUserId()) return [];
+    const { data, error } = await supabase.rpc("loop_conversation_page", {
+      partner_id: chat.id, before_time: cursor.createdAt, before_id: cursor.id,
+    });
+    if (error) throw error;
+    const mapMessage = (message: ChatMessageRow, partner: { name: string; avatar: string }): RealMessage => ({
+      id: message.id,
+      senderId: message.senderId,
+      senderName: message.senderId === user.id ? user.fullName : partner.name,
+      senderAvatar: message.senderId === user.id ? user.avatar : partner.avatar,
+      text: message.content,
+      createdAt: message.createdAt,
+      isRead: message.isRead ?? false,
+    });
+    return (data as ChatMessageRow[]).reverse().map(message => mapMessage(message, chat));
+  },
+
+  async markVisibleMessages(messages: RealMessage[]): Promise<void> {
+    const ids = messages.filter(message => !message.isRead).map(message => message.id).filter(isValidUUID);
+    for (let start = 0; start < ids.length; start += 50) {
+      const { error } = await supabase.rpc("loop_read_visible_messages", { message_ids: ids.slice(start, start + 50) });
+      if (error) throw error;
     }
   },
 
@@ -429,28 +521,20 @@ export const dbService = {
     }
   },
 
-  async markMessagesAsRead(chatUserId: string): Promise<void> {
-    if (!isValidUUID(chatUserId)) return;
-    await supabase.rpc("loop_message_receipt", {
-      receipt_status: "read",
-      chat_user_id: chatUserId,
-    });
-  },
-
   // NOTIFICATIONS
   async getNotifications(): Promise<RealNotification[]> {
     const user = await this.getActiveUser();
     if (!user) return [];
     try {
       const { data } = await supabase.from("notifications").select("*").eq("receiverId", user.id).order("createdAt", { ascending: false }).limit(30);
-      return (data || []).map((n: any) => ({ id: n.id, receiverId: n.receiverId, senderId: n.senderId, senderName: n.senderName || "Someone", senderUsername: n.senderUsername || "", senderAvatar: n.senderAvatar || "https://ui-avatars.com/api/?name=User&background=4F6BFF&color=fff", type: n.type, relatedId: n.relatedId, content: n.content, isRead: n.isRead, createdAt: n.createdAt }));
+      return (data || []).map((n: any) => ({ id: n.id, receiverId: n.receiver_id, senderId: n.sender_id, senderName: n.senderName || "Someone", senderUsername: n.senderUsername || "", senderAvatar: n.senderAvatar || "https://ui-avatars.com/api/?name=User&background=4F6BFF&color=fff", type: n.type, relatedId: n.related_id, content: n.content, isRead: n.is_read, createdAt: n.created_at }));
     } catch { return []; }
   },
 
   async markNotificationsRead(): Promise<void> {
     const user = await this.getActiveUser();
     if (!user) return;
-    try { await supabase.from("notifications").update({ isRead: true }).eq("receiverId", user.id).eq("isRead", false); } catch {}
+    try { await supabase.from("notifications").update({ is_read: true }).eq("receiverId", user.id).eq("isRead", false); } catch {}
   },
 
   async getUnreadNotificationCount(): Promise<number> {

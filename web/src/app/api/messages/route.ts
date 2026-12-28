@@ -1,3 +1,4 @@
+import { after } from "next/server";
 import { getRequestUser, isUuid, privateDatabaseError, privateJson, privateOptions } from "../../utils/privateApi";
 import { sendMessagePush } from "../../utils/messagePush";
 
@@ -17,7 +18,7 @@ export async function POST(request: Request) {
         if (body.senderId !== undefined && body.senderId !== userId) {
           return privateJson({ error: "Forbidden" }, 403);
         }
-        if (!isUuid(body.receiverId) || typeof body.content !== "string" || !body.content.trim()) {
+        if (!isUuid(body.receiverId) || typeof body.content !== "string" || !body.content.trim() || body.content.length > 4000) {
           return privateJson({ error: "A recipient and message are required" }, 400);
         }
         const { data, error } = await supabase.from("messages")
@@ -25,8 +26,12 @@ export async function POST(request: Request) {
           .select("id, senderId, receiverId, content, createdAt, isRead, status").single();
         if (error) return privateDatabaseError(error);
 
-        await sendMessagePush(data.receiverId).catch(() => {
-          console.warn("Could not deliver message push notification");
+        after(async () => {
+          try {
+            await sendMessagePush(data.receiverId);
+          } catch {
+            console.warn("Could not deliver message push notification");
+          }
         });
         return privateJson({ data });
       }

@@ -16,9 +16,6 @@ export default function CreatorProfile() {
 
   // Settings states
   const [showSettingsModal, setShowSettingsModal] = useState(false);
-  const [isPrivateAccount, setIsPrivateAccount] = useState(false);
-  const [blockedUsers, setBlockedUsers] = useState<string[]>([]);
-  const [newBlockInput, setNewBlockInput] = useState("");
 
   const handleSignOut = async () => {
     sessionStorage.removeItem("loop_mock_session");
@@ -93,24 +90,6 @@ export default function CreatorProfile() {
   };
 
   useEffect(() => { loadProfileData(); window.addEventListener("loop_feed_refresh", loadProfileData); return () => window.removeEventListener("loop_feed_refresh", loadProfileData); }, []);
-
-  useEffect(() => {
-    if (currentUser) {
-      const privateVal = localStorage.getItem(`loop_user_private_${currentUser.id}`);
-      setIsPrivateAccount(privateVal === "true");
-
-      const blockedVal = localStorage.getItem(`loop_blocked_users_${currentUser.id}`);
-      if (blockedVal) {
-        try {
-          setBlockedUsers(JSON.parse(blockedVal));
-        } catch {
-          setBlockedUsers(["spammer_bot", "troll_creator"]);
-        }
-      } else {
-        setBlockedUsers(["spammer_bot", "troll_creator"]);
-      }
-    }
-  }, [currentUser]);
 
   const handleEditSave = async () => {
     setEditError(""); setEditSaving(true);
@@ -421,88 +400,6 @@ export default function CreatorProfile() {
                 </button>
               </div>
 
-              {/* Account Privacy Toggle */}
-              <div className="flex justify-between items-center py-2 border-b border-primary/10">
-                <div>
-                  <p className="text-sm font-bold text-white">Account Privacy</p>
-                  <p className="text-xs text-white/50">Control who sees your posts and stories</p>
-                </div>
-                <button
-                  onClick={() => {
-                    const nextPrivate = !isPrivateAccount;
-                    setIsPrivateAccount(nextPrivate);
-                    if (currentUser) {
-                      localStorage.setItem(`loop_user_private_${currentUser.id}`, String(nextPrivate));
-                    }
-                  }}
-                  className={`px-4 py-1.5 rounded-full text-xs font-bold transition-all active:scale-95 ${
-                    isPrivateAccount 
-                      ? "bg-primary text-black shadow-[0_0_12px_rgba(255,255,255,0.2)] font-bold" 
-                      : "bg-black/60 border border-primary/20 text-primary"
-                  }`}
-                >
-                  {isPrivateAccount ? "Private" : "Public"}
-                </button>
-              </div>
-
-              {/* Account Block Management */}
-              <div className="py-2 border-b border-primary/10 space-y-2">
-                <div>
-                  <p className="text-sm font-bold text-white">Blocked Accounts</p>
-                  <p className="text-xs text-white/50">Manage who you have blocked</p>
-                </div>
-                <div className="flex gap-2">
-                  <input
-                    type="text"
-                    value={newBlockInput}
-                    onChange={(e) => setNewBlockInput(e.target.value.toLowerCase().replace(/[^a-z0-9._]/g, ""))}
-                    placeholder="username to block..."
-                    className="flex-1 bg-black/60 border border-primary/20 rounded-xl px-3 py-1.5 text-xs focus:outline-none focus:border-primary text-white placeholder:text-white/30"
-                  />
-                  <button
-                    onClick={() => {
-                      if (!newBlockInput) return;
-                      if (blockedUsers.includes(newBlockInput)) {
-                        alert("User is already blocked.");
-                        return;
-                      }
-                      const updated = [...blockedUsers, newBlockInput];
-                      setBlockedUsers(updated);
-                      if (currentUser) {
-                        localStorage.setItem(`loop_blocked_users_${currentUser.id}`, JSON.stringify(updated));
-                      }
-                      setNewBlockInput("");
-                    }}
-                    className="px-3 py-1.5 bg-red-500/10 hover:bg-red-500/20 text-red-500 border border-red-500/20 rounded-xl text-xs font-bold transition-all"
-                  >
-                    Block
-                  </button>
-                </div>
-                {blockedUsers.length > 0 ? (
-                  <div className="flex gap-1.5 flex-wrap pt-1">
-                    {blockedUsers.map((username) => (
-                      <div key={username} className="flex items-center gap-1 bg-black/60 px-2.5 py-1 rounded-full text-xs text-white border border-primary/10">
-                        <span>@{username}</span>
-                        <button
-                          onClick={() => {
-                            const updated = blockedUsers.filter((u) => u !== username);
-                            setBlockedUsers(updated);
-                            if (currentUser) {
-                              localStorage.setItem(`loop_blocked_users_${currentUser.id}`, JSON.stringify(updated));
-                            }
-                          }}
-                          className="text-red-500 hover:text-red-700 font-bold ml-1"
-                        >
-                          ×
-                        </button>
-                      </div>
-                    ))}
-                  </div>
-                ) : (
-                  <p className="text-xs text-white/30 italic">No blocked accounts.</p>
-                )}
-              </div>
-
               {/* About Section */}
               <div className="py-2 border-b border-primary/10">
                 <p className="text-sm font-bold text-white">About Loop</p>
@@ -520,7 +417,7 @@ export default function CreatorProfile() {
                   <div className="p-3 bg-black/60 rounded-xl border border-primary/10 text-xs text-white/50 space-y-1">
                     <p className="font-bold text-white">Need assistance?</p>
                     <p>Email: <a href="mailto:support@loopsocial.ai" className="text-primary font-semibold hover:underline">support@loopsocial.ai</a></p>
-                    <p>FAQ: Toggle your theme, post high-definition reels, customize captions using AI commands, or privatize your account dynamically.</p>
+                    <p>FAQ: Toggle your theme, post high-definition reels, customize captions using AI commands.</p>
                   </div>
                 </div>
               </div>

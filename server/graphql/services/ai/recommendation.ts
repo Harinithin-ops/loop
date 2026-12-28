@@ -3,9 +3,6 @@
  * Model: sentence-transformers/all-MiniLM-L6-v2 via Hugging Face Inference API
  */
 
-import dotenv from 'dotenv';
-dotenv.config();
-
 const HF_API_KEY = process.env.HF_API_KEY;
 const MODEL_URL = 'https://api-inference.huggingface.co/models/sentence-transformers/all-MiniLM-L6-v2';
 
@@ -27,6 +24,7 @@ export async function getEmbedding(text: string): Promise<number[]> {
   try {
     const response = await fetch(MODEL_URL, {
       headers: { Authorization: `Bearer ${HF_API_KEY}`, 'Content-Type': 'application/json' },
+      signal: AbortSignal.timeout(8000),
       method: 'POST',
       body: JSON.stringify({ inputs: text }),
     });

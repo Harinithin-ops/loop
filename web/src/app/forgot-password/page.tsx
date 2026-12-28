@@ -1,5 +1,6 @@
 "use client";
 
+import { AuthShowcase } from "@/components/DesignSystem";
 import React, { useState } from "react";
 import { supabase } from "@/app/utils/supabase";
 import Link from "next/link";
@@ -29,8 +30,8 @@ export default function ForgotPasswordPage() {
   };
 
   return (
-    <div className="min-h-[80vh] flex items-center justify-center p-4">
-      <div className="w-full max-w-md glass-panel p-8 rounded-2xl neumorphic-card space-y-8 animate-in fade-in slide-in-from-bottom-4 duration-500">
+    <div className="auth-layout"><AuthShowcase />
+      <div className="auth-form-panel space-y-8">
         <div className="text-center space-y-2">
           <div className="w-16 h-16 bg-primary/10 rounded-full flex items-center justify-center mx-auto mb-4 border border-primary/20">
             <span className="material-symbols-outlined text-3xl text-primary">lock_reset</span>
@@ -46,8 +47,7 @@ export default function ForgotPasswordPage() {
             </label>
             <div className="relative">
               <span className="material-symbols-outlined absolute left-3 top-1/2 -translate-y-1/2 text-on-surface-variant text-sm">mail</span>
-              <input
-                type="email"
+              <input aria-label="Email address" autoComplete="email" type="email"
                 value={email}
                 onChange={(e) => setEmail(e.target.value)}
                 className="w-full bg-surface-container-low/50 border border-black/10 rounded-xl py-3 pl-10 pr-4 text-sm focus:outline-none focus:ring-2 focus:ring-primary/50 transition-all placeholder:text-on-surface-variant/50"

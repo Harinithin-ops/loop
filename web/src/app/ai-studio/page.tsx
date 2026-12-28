@@ -1,12 +1,13 @@
 "use client";
 
-import React, { useState, useEffect } from "react";
+import React, { useState } from "react";
+
+import { supabase } from "../utils/supabase";
 
 export default function AiStudio() {
   const [captionInput, setCaptionInput] = useState("");
   const [captionTone, setCaptionTone] = useState("Cyberpunk");
   const [generatedCaptions, setGeneratedCaptions] = useState<string[]>([]);
-  const [isGeneratingCaption, setIsGeneratingCaption] = useState(false);
 
   const [toxicityInput, setToxicityInput] = useState("");
   const [toxicityResult, setToxicityResult] = useState<{ score: number; label: string; color: string } | null>(null);
@@ -18,126 +19,63 @@ export default function AiStudio() {
   const [translateLang, setTranslateLang] = useState("Spanish");
   const [translatedText, setTranslatedText] = useState("");
 
-  const phrases = [
-    "Analyzing feed performance...",
-    "Checking content toxicity...",
-    "Generating viral captions...",
-    "Predicting engagement...",
-  ];
-  const [phraseIdx, setPhraseIdx] = useState(0);
 
-  useEffect(() => {
-    const interval = setInterval(() => {
-      setPhraseIdx((prev) => (prev + 1) % phrases.length);
-    }, 3000);
-    return () => clearInterval(interval);
-  }, []);
+  const [busy, setBusy] = useState(false);
+  const [aiError, setAiError] = useState("");
 
-  // Caption Generator handler
-  const handleGenerateCaptions = async () => {
-    if (!captionInput.trim()) return;
-    setIsGeneratingCaption(true);
-
+  async function runAi<T>(endpoint: string, body: object, apply: (result: T) => void) {
+    if (busy) return;
+    setBusy(true);
+    setAiError("");
     try {
-      const res = await fetch("/api/ai/caption/", {
+      const { data: { session } } = await supabase.auth.getSession();
+      if (!session) throw new Error("Sign in to use AI Studio.");
+      const response = await fetch("/api/ai/" + endpoint + "/", {
         method: "POST",
-        headers: { "Content-Type": "application/json" },
-        body: JSON.stringify({ topic: captionInput, tone: captionTone }),
+        headers: { "Content-Type": "application/json", Authorization: `Bearer ${session.access_token}` },
+        body: JSON.stringify(body),
       });
-      const data = await res.json();
-      if (data.captions && data.captions.length > 0) {
-        setGeneratedCaptions(data.captions);
-      } else {
-        // Fallback to simulated if API response is not fully formatted
-        setGeneratedCaptions([
-          `⚡ Deep within the neon circuits of "${captionInput}". #CyberAesthetic #Lumina`,
-          `✨ Synthesizing organic digital waves inspired by "${captionInput}".`,
-          `🌌 Neural matrices humming to the tune of "${captionInput}".`,
-        ]);
+      const result = await response.json();
+      if (!response.ok || result.source !== "model") {
+        throw new Error(typeof result.error === "string" ? result.error : "AI Studio is temporarily unavailable.");
       }
-    } catch (err) {
-      console.error(err);
-      setGeneratedCaptions([
-        `⚡ Deep within the neon circuits of "${captionInput}". #CyberAesthetic #Lumina`,
-        `✨ Synthesizing organic digital waves inspired by "${captionInput}".`,
-        `🌌 Neural matrices humming to the tune of "${captionInput}".`,
-      ]);
+      apply(result as T);
+    } catch (error) {
+      setAiError(error instanceof Error ? error.message : "AI Studio is temporarily unavailable.");
     } finally {
-      setIsGeneratingCaption(false);
+      setBusy(false);
     }
+  }
+
+  const handleGenerateCaptions = () => {
+    if (!captionInput.trim()) return;
+    setGeneratedCaptions([]);
+    return runAi<{ captions: string[] }>("caption", { topic: captionInput, tone: captionTone }, result => setGeneratedCaptions(result.captions));
   };
 
-  // Toxicity Checker handler
-  const handleCheckToxicity = async (val: string) => {
-    setToxicityInput(val);
-    if (!val.trim()) {
-      setToxicityResult(null);
-      return;
-    }
-
-    try {
-      const res = await fetch("/api/ai/toxicity/", {
-        method: "POST",
-        headers: { "Content-Type": "application/json" },
-        body: JSON.stringify({ text: val }),
-      });
-      const data = await res.json();
-      if (data.label) {
-        setToxicityResult({
-          score: data.score,
-          label: data.label,
-          color: data.color,
-        });
-      }
-    } catch (err) {
-      console.error(err);
-    }
+  const handleCheckToxicity = () => {
+    if (!toxicityInput.trim()) return;
+    setToxicityResult(null);
+    return runAi<{ score: number; label: string }>("toxicity", { text: toxicityInput }, result => {
+      setToxicityResult({ ...result, color: result.score >= 70 ? "text-error" : "text-primary" });
+    });
   };
 
-  // Fact Guard checker handler
-  const handleCheckFact = async () => {
+  const handleCheckFact = () => {
     if (!factInput.trim()) return;
-
-    try {
-      const res = await fetch("/api/ai/factcheck/", {
-        method: "POST",
-        headers: { "Content-Type": "application/json" },
-        body: JSON.stringify({ text: factInput }),
-      });
-      const data = await res.json();
-      if (data.label) {
-        setFactResult({
-          score: data.score,
-          label: data.label,
-          details: data.details,
-        });
-      }
-    } catch (err) {
-      console.error(err);
-    }
+    setFactResult(null);
+    return runAi<{ score: number; label: string; details: string }>("factcheck", { text: factInput }, setFactResult);
   };
 
-  // Translator handler
-  const handleTranslate = async () => {
+  const handleTranslate = () => {
     if (!translateInput.trim()) return;
-
-    try {
-      const res = await fetch("/api/ai/translate/", {
-        method: "POST",
-        headers: { "Content-Type": "application/json" },
-        body: JSON.stringify({ text: translateInput, targetLang: translateLang }),
-      });
-      const data = await res.json();
-      if (data.translatedText) {
-        setTranslatedText(data.translatedText);
-      }
-    } catch (err) {
-      console.error(err);
-    }
+    setTranslatedText("");
+    return runAi<{ translatedText: string }>("translate", { text: translateInput, targetLang: translateLang }, result => setTranslatedText(result.translatedText));
   };
 
   return (
     <div className="pt-20 pb-32 md:py-0 max-w-2xl mx-auto space-y-6">
+      {aiError && <p role="alert" className="rounded-lg bg-error-container p-3 text-sm text-error">{aiError}</p>}
       {/* AI Assistant Greeting */}
       <section className="glass-panel p-6 rounded-lg border-white/50 relative overflow-hidden shadow-xl bg-white/70">
         <div className="absolute -top-10 -right-10 w-32 h-32 bg-primary/10 rounded-full blur-3xl animate-pulse"></div>
@@ -147,17 +85,11 @@ export default function AiStudio() {
             <span className="material-symbols-outlined text-white text-3xl">smart_toy</span>
           </div>
           <div>
-            <h2 className="font-bold text-2xl font-headline-md text-on-surface">Hello, Creative</h2>
+            <h2 className="font-bold text-2xl font-headline-md text-on-surface">A few words can go a long way.</h2>
             <p className="text-sm text-on-surface-variant leading-relaxed mt-1">
-              Ready to amplify your presence? Our AI models are primed for your next masterpiece.
+              Choose a tool below. Model results are suggestions to review before sharing.
             </p>
           </div>
-        </div>
-        <div className="mt-6 pt-4 border-t border-black/5 flex items-center gap-2">
-          <div className="w-2 h-2 rounded-full bg-primary animate-pulse"></div>
-          <span className="font-bold text-[11px] font-label-caps text-primary tracking-widest uppercase transition-all duration-300">
-            {phrases[phraseIdx]}
-          </span>
         </div>
       </section>
 
@@ -170,9 +102,7 @@ export default function AiStudio() {
               <span className="material-symbols-outlined text-primary p-1 bg-primary/10 rounded-md">auto_stories</span>
               <h3 className="font-bold text-lg font-headline-sm text-on-surface">Caption Generator</h3>
             </div>
-            <span className="bg-primary/10 text-primary text-[10px] px-2 py-0.5 rounded-full font-bold font-label-caps">
-              POPULAR
-            </span>
+
           </div>
 
           <p className="text-xs text-on-surface-variant leading-relaxed">
@@ -182,13 +112,13 @@ export default function AiStudio() {
           <div className="flex gap-2">
             <input
               type="text"
-              value={captionInput}
+              aria-label="Caption topic" value={captionInput}
               onChange={(e) => setCaptionInput(e.target.value)}
               placeholder="What are you sharing? (e.g., golden sunset, code render)"
               className="flex-1 bg-white/60 border border-black/5 rounded-full px-4 py-2 text-xs focus:ring-1 focus:ring-primary focus:border-transparent outline-none font-sans"
             />
             <select
-              value={captionTone}
+              aria-label="Caption tone" value={captionTone}
               onChange={(e) => setCaptionTone(e.target.value)}
               className="bg-white/60 border border-black/5 rounded-full px-4 py-2 text-xs focus:ring-1 focus:ring-primary focus:border-transparent outline-none font-sans text-primary font-bold cursor-pointer"
             >
@@ -202,7 +132,7 @@ export default function AiStudio() {
             onClick={handleGenerateCaptions}
             className="w-full py-2.5 bg-gradient-to-r from-primary to-secondary hover:opacity-90 active:scale-[0.98] transition-all text-white font-bold font-label-caps text-xs rounded-full shadow-lg shadow-primary/25"
           >
-            {isGeneratingCaption ? "LAUNCHING CREATOR..." : "GENERATE AI CAPTION"}
+            {busy ? "LAUNCHING CREATOR..." : "GENERATE AI CAPTION"}
           </button>
 
           {generatedCaptions.length > 0 && (
@@ -227,21 +157,24 @@ export default function AiStudio() {
         </div>
 
         {/* Toxicity Checking Panel */}
-        <div className="glass-panel p-5 rounded-lg border-white/50 shadow-md flex flex-col space-y-3">
+        <div className="md:col-span-2 glass-panel p-5 rounded-lg border-white/50 shadow-md flex flex-col space-y-3">
           <div className="flex items-center gap-2">
             <span className="material-symbols-outlined text-error p-1 bg-error-container/20 rounded-md">security</span>
             <h4 className="font-bold text-sm font-headline-sm text-on-surface">Community Toxicity Guard</h4>
           </div>
           <p className="text-xs text-on-surface-variant leading-relaxed">
-            Verify if comment templates or bios comply with safe platform guidelines.
+            Estimate whether text contains toxic language.
           </p>
           <input
             type="text"
-            value={toxicityInput}
-            onChange={(e) => handleCheckToxicity(e.target.value)}
+            aria-label="Text to check for toxicity" value={toxicityInput}
+            onChange={(e) => setToxicityInput(e.target.value)}
             placeholder="Type content to check toxicity..."
             className="w-full bg-white/60 border border-black/5 rounded-full px-4 py-2.5 text-xs outline-none focus:ring-1 focus:ring-primary focus:border-transparent font-sans"
           />
+          <button type="button" onClick={handleCheckToxicity} disabled={busy || !toxicityInput.trim()} className="text-sm font-semibold text-primary">
+            {busy ? "Working…" : "Check toxicity"}
+          </button>
           {toxicityResult && (
             <div className={`p-3 rounded-lg border text-xs font-semibold ${toxicityResult.color}`}>
               <div className="flex justify-between items-center">
@@ -252,25 +185,25 @@ export default function AiStudio() {
           )}
         </div>
 
-        {/* Fact Guard authenticity Panel */}
+        {/* Claim Classifier authenticity Panel */}
         <div className="glass-panel p-5 rounded-lg border-white/50 shadow-md flex flex-col space-y-3">
           <div className="flex items-center gap-2">
             <span className="material-symbols-outlined text-tertiary p-1 bg-tertiary-fixed/30 rounded-md">fact_check</span>
-            <h4 className="font-bold text-sm font-headline-sm text-on-surface">Fact Guard Checker</h4>
+            <h4 className="font-bold text-sm font-headline-sm text-on-surface">Claim Classifier Checker</h4>
           </div>
           <p className="text-xs text-on-surface-variant leading-relaxed">
-            Instantly scan factual statements to evaluate potential accuracy ratings.
+            Classify text as a factual claim, opinion, or prediction.
           </p>
           <div className="flex gap-2">
             <input
               type="text"
-              value={factInput}
+              aria-label="Claim to classify" value={factInput}
               onChange={(e) => setFactInput(e.target.value)}
               placeholder="e.g., Flat Earth is real"
               className="flex-1 bg-white/60 border border-black/5 rounded-full px-4 py-2 text-xs outline-none focus:ring-1 focus:ring-primary focus:border-transparent font-sans"
             />
             <button
-              onClick={handleCheckFact}
+              onClick={handleCheckFact} disabled={busy || !factInput.trim()}
               className="bg-primary text-white px-4 py-2 rounded-full text-xs font-bold font-label-caps shadow active:scale-95 transition-all"
             >
               SCAN
@@ -279,33 +212,33 @@ export default function AiStudio() {
           {factResult && (
             <div className="p-3 bg-surface-container-high/60 border border-black/5 rounded-lg text-xs space-y-1">
               <div className="flex justify-between items-center font-bold">
-                <span className={factResult.score > 50 ? "text-primary" : "text-error"}>{factResult.label}</span>
-                <span>{factResult.score}% Accuracy</span>
+                <span className={"text-primary"}>{factResult.label}</span>
+                <span>{factResult.score}% model confidence</span>
               </div>
               <p className="text-[10px] text-on-surface-variant leading-snug">{factResult.details}</p>
             </div>
           )}
         </div>
 
-        {/* Global Voice Translation */}
+        {/* Translation */}
         <div className="glass-panel p-5 rounded-lg border-white/50 shadow-md flex flex-col space-y-3">
           <div className="flex items-center gap-2">
             <span className="material-symbols-outlined text-primary p-1 bg-primary/10 rounded-md">translate</span>
             <h4 className="font-bold text-sm font-headline-sm text-on-surface">Global Voice Translation</h4>
           </div>
           <p className="text-xs text-on-surface-variant leading-relaxed">
-            Translate multi-lingual phrases dynamically across 100+ native locales.
+            Translate English text into Spanish or French.
           </p>
           <div className="flex gap-2">
             <input
               type="text"
-              value={translateInput}
+              aria-label="Text to translate" value={translateInput}
               onChange={(e) => setTranslateInput(e.target.value)}
               placeholder="e.g., hello digital world"
               className="flex-1 bg-white/60 border border-black/5 rounded-full px-4 py-2 text-xs outline-none focus:ring-1 focus:ring-primary focus:border-transparent font-sans"
             />
             <select
-              value={translateLang}
+              aria-label="Translation language" value={translateLang}
               onChange={(e) => setTranslateLang(e.target.value)}
               className="bg-white/60 border border-black/5 rounded-full px-3 py-2 text-xs outline-none focus:ring-1 focus:ring-primary font-sans text-primary font-semibold cursor-pointer"
             >
@@ -314,7 +247,7 @@ export default function AiStudio() {
             </select>
           </div>
           <button
-            onClick={handleTranslate}
+            onClick={handleTranslate} disabled={busy || !translateInput.trim()}
             className="w-full py-2 bg-primary hover:bg-primary-container text-white rounded-full text-xs font-bold font-label-caps shadow active:scale-95 transition-all"
           >
             TRANSLATE
@@ -326,59 +259,8 @@ export default function AiStudio() {
           )}
         </div>
 
-        {/* Feed Insights */}
-        <div className="glass-panel p-5 rounded-lg border-white/50 shadow-md flex flex-col space-y-2 relative overflow-hidden group">
-          <h4 className="font-bold text-sm font-headline-sm text-on-surface">Feed Insights</h4>
-          <p className="text-xs text-on-surface-variant leading-relaxed">
-            Predictive analysis of content performance vectors across categories.
-          </p>
-          <div className="flex gap-1.5 items-end h-10 pt-2">
-            <div className="w-1.5 bg-primary/20 rounded-full h-4 animate-bounce"></div>
-            <div className="w-1.5 bg-primary/40 rounded-full h-8 animate-bounce delay-75"></div>
-            <div className="w-1.5 bg-primary rounded-full h-6 animate-bounce delay-150"></div>
-            <div className="w-1.5 bg-primary/60 rounded-full h-10 animate-bounce delay-200"></div>
-            <div className="w-1.5 bg-secondary rounded-full h-7 animate-bounce delay-300"></div>
-          </div>
-        </div>
       </div>
 
-      {/* Global AI Pulse */}
-      <section className="glass-panel p-5 rounded-lg border-white/50 shadow-md bg-white/40">
-        <h3 className="font-bold text-[11px] font-label-caps text-outline uppercase tracking-widest mb-3">
-          Global AI Pulse
-        </h3>
-        <div className="flex justify-between items-center">
-          <div className="flex items-center gap-3">
-            <div className="w-10 h-10 rounded-full bg-white flex items-center justify-center shadow-sm border border-black/5">
-              <span className="material-symbols-outlined text-primary text-[20px]">monitoring</span>
-            </div>
-            <div>
-              <p className="text-[10px] text-on-surface-variant font-bold font-label-caps leading-none">
-                PROCESSING SPEED
-              </p>
-              <p className="font-bold text-base font-headline-sm mt-0.5">
-                1.2s <span className="text-xs text-primary font-normal">Avg</span>
-              </p>
-            </div>
-          </div>
-          <div className="text-right">
-            <span className="text-primary font-bold text-base">99.9%</span>
-            <p className="text-[9px] text-outline font-semibold font-label-caps uppercase">Accuracy</p>
-          </div>
-        </div>
-      </section>
-
-      {/* Atmospheric Image Banner */}
-      <div className="w-full h-48 rounded-lg overflow-hidden relative shadow-md">
-        <img
-          src="/images/avatar_sarah_1779191804823.png"
-          alt="Atmospheric visuals"
-          className="w-full h-full object-cover"
-        />
-        <div className="absolute inset-0 bg-gradient-to-t from-black/50 to-transparent flex items-end p-4">
-          <p className="text-white text-xs font-semibold">AI Model &ldquo;Lumina-4&rdquo; is currently active.</p>
-        </div>
-      </div>
     </div>
   );
 }

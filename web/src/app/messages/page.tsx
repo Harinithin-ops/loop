@@ -44,13 +44,17 @@ export default function Messages() {
   const [newChatFlash, setNewChatFlash] = useState<string | null>(null);
   const [pushPermission, setPushPermission] = useState<"default" | "granted" | "denied" | "unsupported">("unsupported");
   const [pushBannerDismissed, setPushBannerDismissed] = useState(false);
-  const [translatedMsgIds, setTranslatedMsgIds] = useState<Record<string, string>>({});
   const [realtimeStatus, setRealtimeStatus] = useState<"connecting" | "connected" | "polling" | "error">("connecting");
 
   const messagesEndRef = useRef<HTMLDivElement>(null);
   const selectedChatIdRef = useRef<string | null>(null);
   const currentUserRef = useRef<RealUser | null>(null);
   const hasInitiallySelectedRef = useRef(false);
+  const loadingChats = useRef(false);
+  const [chatError, setChatError] = useState("");
+  const [older, setOlder] = useState<Record<string, RealChat["messages"]>>({});
+  const [historyComplete, setHistoryComplete] = useState<Record<string, boolean>>({});
+  const [loadingHistory, setLoadingHistory] = useState(false);
   const inputRef = useRef<HTMLInputElement>(null);
 
   // Keep refs in sync
@@ -59,11 +63,15 @@ export default function Messages() {
 
   // ── Load all chats from DB ──────────────────────────────────────────────────
   const loadChats = useCallback(async () => {
+    if (loadingChats.current || document.hidden) return;
+    loadingChats.current = true;
     try {
       const { data: { session } } = await supabase.auth.getSession();
       const user = session ? await dbService.getActiveUser() : null;
       if (!session || user?.id !== session.user.id) {
         setCurrentUser(null);
+        setOlder({});
+        setHistoryComplete({});
         setChats([]);
         setIncomingRequests([]);
         setSelectedChatId(null);
@@ -71,11 +79,12 @@ export default function Messages() {
       }
       setCurrentUser(user);
       const [activeChats, requests] = await Promise.all([
-        dbService.getChats(),
+        dbService.getChats(selectedChatIdRef.current ?? undefined),
         dbService.getIncomingRequests(),
       ]);
       const { data: auth } = await supabase.auth.getSession();
       if (auth.session?.user.id !== user.id) return;
+      setChatError("");
       setChats(activeChats);
       setIncomingRequests(requests);
 
@@ -90,8 +99,9 @@ export default function Messages() {
         setSelectedChatId(activeChats[0].id);
       }
     } catch (err) {
-      console.error("[Messages] Failed to load chats:", err);
+      setChatError("Messages are temporarily unavailable. Try again.");
     } finally {
+      loadingChats.current = false;
       setLoading(false);
     }
   }, []);
@@ -162,6 +172,7 @@ export default function Messages() {
 
     // Custom event listeners for same-tab notifications
     window.addEventListener("loop_follow_sync", loadChats);
+    document.addEventListener("visibilitychange", loadChats);
 
     return () => {
       isMounted = false;
@@ -170,6 +181,7 @@ export default function Messages() {
       if (retryTimeout) clearTimeout(retryTimeout);
       clearInterval(pollInterval);
       window.removeEventListener("loop_follow_sync", loadChats);
+      document.removeEventListener("visibilitychange", loadChats);
     };
   }, [loadChats]);
 
@@ -178,33 +190,58 @@ export default function Messages() {
     messagesEndRef.current?.scrollIntoView({ behavior: "smooth" });
   }, [chats, selectedChatId]);
 
-  // ── Mark as read when opening a chat ───────────────────────────────────────
-  useEffect(() => {
-    if (selectedChatId && currentUser) {
-      dbService.markMessagesAsRead(selectedChatId);
-      setChats(prev => prev.map(c =>
-        c.id === selectedChatId
-          ? {
-              ...c,
-              unreadCount: 0,
-              messages: c.messages.map(m =>
-                m.senderId !== currentUser.id
-                  ? { ...m, isRead: true, status: "read" as MessageStatus }
-                  : m
-              )
-            }
-          : c
-      ));
-    }
-  }, [selectedChatId, currentUser]);
+  const activeChat = chats.find(chat => chat.id === selectedChatId) ?? null;
+  const prior = activeChat ? older[activeChat.id] ?? [] : [];
+  const activeMessages = [...new Map([...prior, ...(activeChat?.messages ?? [])].map(message => [message.id, message])).values()];
+  const unreadIds = activeMessages.filter(message => !message.isRead && message.senderId !== currentUser?.id)
+    .map(message => message.id).join(",");
 
-  const activeChat = chats.find(c => c.id === selectedChatId) || null;
+  useEffect(() => {
+    void loadChats();
+  }, [selectedChatId, loadChats]);
+
+  useEffect(() => {
+    if (!unreadIds || !currentUser || document.hidden) return;
+    let active = true;
+    const ids = new Set(unreadIds.split(","));
+    const visible = activeMessages.filter(message => ids.has(message.id));
+    dbService.markVisibleMessages(visible).then(() => {
+      if (!active) return;
+      setChats(previous => previous.map(chat => ({
+        ...chat,
+        messages: chat.messages.map(message => ids.has(message.id) ? { ...message, isRead: true, status: "read" } : message),
+      })));
+      setOlder(previous => Object.fromEntries(Object.entries(previous).map(([key, messages]) =>
+        [key, messages.map(message => ids.has(message.id) ? { ...message, isRead: true, status: "read" } : message)]
+      )));
+    }).catch(() => { if (active) setChatError("Read receipts could not sync."); });
+    return () => { active = false; };
+  // The receipt depends on the visible IDs. Polling rebuilds message objects.
+  // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, [unreadIds, currentUser?.id]);
+
+  const loadOlder = async () => {
+    const first = activeMessages[0];
+    if (!first || !activeChat || loadingHistory) return;
+    setLoadingHistory(true);
+    const account = currentUser?.id;
+    try {
+      const page = await dbService.getOlderMessages(activeChat, first);
+      if (currentUserRef.current?.id !== account) return;
+      setOlder(previous => ({ ...previous, [activeChat.id]: [...page, ...(previous[activeChat.id] ?? [])] }));
+      if (page.length < 50) setHistoryComplete(previous => ({ ...previous, [activeChat.id]: true }));
+    } catch {
+      setChatError("Earlier messages could not load.");
+    } finally {
+      setLoadingHistory(false);
+    }
+  };
 
   // ── Send message ────────────────────────────────────────────────────────────
   const handleSendMessage = async (e?: React.FormEvent) => {
     if (e) e.preventDefault();
     const text = replyText.trim();
-    if (!text || !activeChat || !currentUser || sending) return;
+    if (!text || !activeChat?.connected || !currentUser || sending) return;
 
     setReplyText("");
     setSending(true);
@@ -239,7 +276,10 @@ export default function Messages() {
       setChats(prev => prev.map(chat => chat.id === activeChat.id
         ? { ...chat, messages: chat.messages.filter(message => message.id !== tempId) }
         : chat));
-      if (currentUserRef.current?.id === currentUser.id) setReplyText(value => value || text);
+      if (currentUserRef.current?.id === currentUser.id) {
+        setReplyText(value => value || text);
+        setChatError("Message could not be sent. Try again.");
+      }
     } finally {
       setSending(false);
       // Reload from DB to get fresh state (also confirms the message is saved)
@@ -265,6 +305,7 @@ export default function Messages() {
       }
       setIncomingRequests(prev => prev.filter(r => r.id !== req.id));
       const newChatObj: RealChat = {
+        connected: true,
         id: req.senderId, name: req.senderName, username: req.senderUsername,
         avatar: req.senderAvatar, messages: [], unreadCount: 0, lastMessageTime: new Date().toISOString()
       };
@@ -273,7 +314,7 @@ export default function Messages() {
       setActiveTab("chats");
       setNewChatFlash(req.senderId);
       setTimeout(() => setNewChatFlash(null), 3000);
-      const updatedChats = await dbService.getChats();
+      const updatedChats = await dbService.getChats(req.senderId);
       setChats(updatedChats);
       setSelectedChatId(updatedChats.find(c => c.id === req.senderId)?.id || req.senderId);
     } catch (err) {
@@ -284,7 +325,10 @@ export default function Messages() {
   };
 
   const handleRejectRequest = async (requestId: string) => {
-    await dbService.rejectFollowRequest(requestId);
+    if (!await dbService.rejectFollowRequest(requestId)) {
+      setChatError("Could not decline the request.");
+      return;
+    }
     await loadChats();
   };
 
@@ -305,14 +349,6 @@ export default function Messages() {
     inputRef.current?.focus();
   };
 
-  const handleTranslate = () => {
-    if (!activeChat) return;
-    const transMap: Record<string, string> = {};
-    activeChat.messages.forEach(msg => {
-      transMap[msg.id] = `[Translated to Spanish]: ${msg.text}`;
-    });
-    setTranslatedMsgIds(transMap);
-  };
 
   const filteredChats = chats.filter(c =>
     c.name.toLowerCase().includes(searchQuery.toLowerCase()) ||
@@ -429,7 +465,7 @@ export default function Messages() {
             <span className="absolute left-4 top-1/2 -translate-y-1/2 material-symbols-outlined text-primary/40 text-[20px]">search</span>
             <input type="text" value={searchQuery} onChange={e => setSearchQuery(e.target.value)}
               className="w-full h-11 pl-12 pr-4 rounded-xl bg-black/60 border border-primary/20 focus:border-primary placeholder:text-white/30 font-sans text-sm transition-all text-white"
-              placeholder="Search network nodes..." />
+              placeholder="Search conversations…" />
           </div>
 
           {/* Chat List */}
@@ -442,7 +478,7 @@ export default function Messages() {
                   <p className="text-xs text-white/30">Connect with creators to exchange secure data packs</p>
                   <button onClick={() => setActiveTab("requests")}
                     className="px-4 py-2 bg-primary/10 text-primary border border-primary/20 rounded-full text-xs font-bold hover:bg-primary/20">
-                    {incomingRequests.length > 0 ? `View ${incomingRequests.length} Connection Request${incomingRequests.length > 1 ? "s" : ""}` : "Check Handshakes"}
+                    {incomingRequests.length > 0 ? `View ${incomingRequests.length} Connection Request${incomingRequests.length > 1 ? "s" : ""}` : "View requests"}
                   </button>
                 </div>
               ) : (
@@ -451,7 +487,9 @@ export default function Messages() {
                   const isNew = newChatFlash === c.id;
                   const lastMsg = c.messages[c.messages.length - 1];
                   return (
-                    <div key={c.id} onClick={() => setSelectedChatId(c.id)}
+                    <div role="button" tabIndex={0} aria-pressed={isSelected} key={c.id} onKeyDown={event => {
+                      if (event.key === "Enter" || event.key === " ") { event.preventDefault(); setSelectedChatId(c.id); }
+                    }} onClick={() => setSelectedChatId(c.id)}
                       className={`p-3.5 rounded-xl flex items-center gap-3 cursor-pointer border transition-all ${isNew ? "bg-primary/10 border-primary animate-pulse" : isSelected ? "bg-primary/5 border-primary/30 shadow-[0_0_15px_rgba(255,255,255,0.04)]" : "border-primary/5 hover:bg-primary/[0.03] hover:border-primary/10"}`}>
                       <div className="relative flex-shrink-0">
                         <img className="w-11 h-11 rounded-full object-cover border border-primary/10" src={c.avatar} alt={c.name} />
@@ -480,7 +518,7 @@ export default function Messages() {
               {incomingRequests.length === 0 ? (
                 <div className="text-center py-12 space-y-3">
                   <span className="material-symbols-outlined text-white/20 text-[40px]">person_add</span>
-                  <p className="text-sm text-white/50 font-bold">No handshakes pending</p>
+                  <p className="text-sm text-white/50 font-bold">You’re all caught up</p>
                   <p className="text-xs text-white/30">When someone connects, it appears here</p>
                 </div>
               ) : (
@@ -489,7 +527,7 @@ export default function Messages() {
                     <div className="flex items-center gap-2">
                       <span className="inline-flex items-center gap-1 px-2 py-0.5 bg-primary/10 text-primary border border-primary/20 rounded-full text-[9px] font-bold uppercase tracking-wider">
                         <span className="material-symbols-outlined text-[11px]">person_add</span>
-                        Connection handshake
+                        Connection request
                       </span>
                     </div>
                     <div className="flex items-center gap-3">
@@ -550,10 +588,6 @@ export default function Messages() {
                   className="flex items-center gap-1 px-3 py-1.5 bg-primary/10 text-primary border border-primary/20 rounded-full text-xs font-bold whitespace-nowrap active:scale-95 transition-all">
                   <span className="material-symbols-outlined text-[15px]">auto_awesome</span>Draft
                 </button>
-                <button onClick={handleTranslate}
-                  className="flex items-center gap-1 px-3 py-1.5 bg-black/60 text-white/70 border border-primary/10 rounded-full text-xs font-bold whitespace-nowrap active:scale-95 transition-all">
-                  <span className="material-symbols-outlined text-[15px]">translate</span>Translate
-                </button>
               </div>
             </div>
 
@@ -562,13 +596,13 @@ export default function Messages() {
               {activeChat.messages.length === 0 ? (
                 <div className="flex flex-col items-center justify-center h-full text-center space-y-3">
                   <span className="material-symbols-outlined text-primary/30 text-[48px] animate-pulse">waving_hand</span>
-                  <p className="text-sm text-white/50 font-bold">Node link established!</p>
+                  <p className="text-sm text-white/50 font-bold">The conversation starts here.</p>
                   <p className="text-xs text-white/30 max-w-xs">Say hello to @{activeChat.username} — start transmitting.</p>
                 </div>
               ) : (
-                activeChat.messages.map((msg, i) => {
+                activeMessages.map((msg, i) => {
                   const isMe = msg.senderId === currentUser.id;
-                  const translation = translatedMsgIds[msg.id];
+
                   const prevMsg = activeChat.messages[i - 1];
                   const showAvatar = !isMe && (!prevMsg || prevMsg.senderId !== msg.senderId);
 
@@ -595,12 +629,6 @@ export default function Messages() {
                         <span className="text-[9px] text-white/25">{formatTime(msg.createdAt)}</span>
                         {isMe && <MessageStatusIcon status={msg.status} />}
                       </div>
-
-                      {translation && (
-                        <div className="max-w-[72%] text-[10px] font-semibold italic text-primary/70 mt-1 px-2">
-                          🌐 {translation}
-                        </div>
-                      )}
                     </div>
                   );
                 })
@@ -608,6 +636,13 @@ export default function Messages() {
               <div ref={messagesEndRef} />
             </div>
 
+            {chatError && <p role="alert" className="px-4 text-sm text-error">{chatError} <button type="button" onClick={() => void loadChats()}>Retry</button></p>}
+            {activeMessages.length > 0 && !historyComplete[activeChat.id] && (
+              <button type="button" disabled={loadingHistory} onClick={loadOlder} className="text-sm text-primary p-2">
+                {loadingHistory ? "Loading…" : "Load earlier messages"}
+              </button>
+            )}
+            {!activeChat.connected && <p className="px-4 text-sm text-white/60">Reconnect to send new messages.</p>}
             {/* Input */}
             <form onSubmit={handleSendMessage}
               className="p-4 border-t border-primary/10 bg-black/40 backdrop-blur-md flex items-center gap-2">
@@ -617,11 +652,11 @@ export default function Messages() {
                 value={replyText}
                 onChange={e => setReplyText(e.target.value)}
                 onKeyDown={handleKeyDown}
-                disabled={sending}
+                disabled={sending || !activeChat.connected}
                 className="flex-1 bg-black/60 border border-primary/20 rounded-2xl px-5 py-3 text-sm focus:outline-none focus:border-primary/60 text-white placeholder:text-white/25 font-sans transition-all disabled:opacity-50"
                 placeholder={sending ? "Sending..." : `Message @${activeChat.username || "..."}...`}
               />
-              <button type="submit" disabled={!replyText.trim() || sending}
+              <button type="submit" disabled={!replyText.trim() || sending || !activeChat.connected} aria-label="Send message"
                 className="w-11 h-11 bg-primary hover:scale-105 hover:shadow-[0_0_15px_rgba(255,255,255,0.3)] text-black rounded-2xl flex items-center justify-center shadow-lg active:scale-95 transition-all flex-shrink-0 disabled:opacity-50 disabled:scale-100">
                 {sending
                   ? <span className="material-symbols-outlined text-[18px] animate-spin">progress_activity</span>
@@ -633,9 +668,9 @@ export default function Messages() {
           /* No chat selected */
           <div className={`flex-1 flex flex-col items-center justify-center glass-panel rounded-2xl border border-primary/20 shadow-xl bg-black/10 h-full text-center p-6 space-y-4 ${selectedChatId ? "flex" : "hidden lg:flex"}`}>
             <span className="material-symbols-outlined text-primary/20 text-[56px] filter drop-shadow-[0_0_20px_rgba(255,255,255,0.04)]">chat_bubble</span>
-            <p className="text-base font-bold text-white uppercase tracking-wider">Secure Node Terminal</p>
+            <p className="text-base font-bold text-white uppercase tracking-wider">A space to connect</p>
             <p className="text-xs text-white/40 max-w-xs leading-relaxed">
-              {chats.length === 0 ? "Establish connection links with other creators to start secure transfers." : "Select an active channel from your node list."}
+              {chats.length === 0 ? "Connect with someone in the community to start a conversation." : "Choose a conversation to pick up where you left off."}
             </p>
             {chats.length === 0 && (
               <div className="flex gap-2">

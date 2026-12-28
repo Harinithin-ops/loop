@@ -11,7 +11,7 @@ const pubsub = new PubSub();
 
 type AuthContext = { authToken?: unknown };
 
-async function requireUserId({ authToken }: AuthContext): Promise<string> {
+async function requireUserId({ authToken }: AuthContext = {}): Promise<string> {
   const token = typeof authToken === "string" ? authToken.match(/^Bearer ([^\s]+)$/i)?.[1] : undefined;
   if (!token) throw new GraphQLError("Authentication required", { extensions: { code: "UNAUTHENTICATED" } });
 
@@ -34,6 +34,46 @@ function forbidden(): never {
   throw new GraphQLError("Forbidden", { extensions: { code: "FORBIDDEN" } });
 }
 
+async function requireAiSlot(context: AuthContext) {
+  await requireUserId(context);
+  const url = process.env.SUPABASE_URL || process.env.NEXT_PUBLIC_SUPABASE_URL;
+  const key = process.env.SUPABASE_ANON_KEY || process.env.NEXT_PUBLIC_SUPABASE_ANON_KEY;
+  let allowed: unknown;
+  try {
+    const response = await fetch(new URL("/rest/v1/rpc/loop_take_ai_slot", url), {
+      method: "POST",
+      headers: { apikey: key!, Authorization: String(context.authToken), "Content-Type": "application/json" },
+      body: "{}",
+      signal: AbortSignal.timeout(5000),
+    });
+    if (!response.ok) throw new Error("Quota unavailable");
+    allowed = await response.json();
+  } catch {
+    throw new GraphQLError("AI is temporarily unavailable", { extensions: { code: "SERVICE_UNAVAILABLE" } });
+  }
+  if (allowed !== true) throw new GraphQLError("AI limit reached", { extensions: { code: "RATE_LIMITED" } });
+}
+
+function badInput(): never {
+  throw new GraphQLError("Invalid input", { extensions: { code: "BAD_USER_INPUT" } });
+}
+
+function boundedText(value: string, max: number): string {
+  if (!value.trim() || value.length > max) badInput();
+  return value.trim();
+}
+
+function identifier(value: string): string {
+  if (!/^[a-zA-Z0-9_-]{1,128}$/.test(value)) badInput();
+  return value;
+}
+
+async function requireActor(context: AuthContext, claimedId: string) {
+  const actor = await requireUserId(context);
+  if (actor !== claimedId) forbidden();
+  return actor;
+}
+
 async function isChatMember(chatId: string, userId: string) {
   return !!await prisma.chatMember.findFirst({ where: { chatId, userId }, select: { userId: true } });
 }
@@ -41,14 +81,14 @@ async function isChatMember(chatId: string, userId: string) {
 export const resolvers = {
   Query: {
     hello: () => 'Hello from Loop AI Server!',
-    me: async (_: any, { userId }: { userId: string }) => {
-      return await prisma.user.findUnique({ where: { id: userId } });
+    me: async (_: unknown, { userId }: { userId: string }, context: AuthContext) => {
+      return prisma.user.findUnique({ where: { id: await requireActor(context, userId) } });
     },
     users: async () => {
       return await prisma.user.findMany();
     },
     user: async (_: any, { id }: { id: string }) => {
-      return await prisma.user.findUnique({ where: { id } });
+      return await prisma.user.findUnique({ where: { id: identifier(id) } });
     },
     posts: async () => {
       return await prisma.post.findMany({
@@ -56,9 +96,10 @@ export const resolvers = {
       });
     },
     post: async (_: any, { id }: { id: string }) => {
-      return await prisma.post.findUnique({ where: { id } });
+      return await prisma.post.findUnique({ where: { id: identifier(id) } });
     },
-    feed: async (_: any, { userId }: { userId: string }) => {
+    feed: async (_: unknown, { userId }: { userId: string }, context: AuthContext) => {
+      await requireActor(context, userId);
       // Get the user and their saves to build a profile
       const user = await prisma.user.findUnique({
         where: { id: userId },
@@ -88,6 +129,7 @@ export const resolvers = {
       }));
 
       // Get ranked IDs
+      await requireAiSlot(context);
       const rankedIds = await rankFeed(profileItems.join(' '), candidates);
       
       // Map back to posts and sort by the ranked IDs order
@@ -99,7 +141,7 @@ export const resolvers = {
     },
     comments: async (_: any, { postId }: { postId: string }) => {
       return await prisma.comment.findMany({
-        where: { postId },
+        where: { postId: identifier(postId) },
         orderBy: { createdAt: 'asc' }
       });
     },
@@ -112,20 +154,34 @@ export const resolvers = {
     },
 
     // AI Queries
-    detectFakeNews: async (_: any, { content }: { content: string }) => {
-      return await detectFakeNews(content);
+    detectFakeNews: async (_: unknown, { content }: { content: string }, context: AuthContext) => {
+      content = boundedText(content, 4000);
+      await requireAiSlot(context);
+      return detectFakeNews(content);
     },
-    detectToxicity: async (_: any, { text }: { text: string }) => {
-      return await detectToxicity(text);
+    detectToxicity: async (_: unknown, { text }: { text: string }, context: AuthContext) => {
+      text = boundedText(text, 4000);
+      await requireAiSlot(context);
+      return detectToxicity(text);
     },
-    translateText: async (_: any, { text, targetLanguage }: { text: string, targetLanguage?: string }) => {
-      return await translateText(text, targetLanguage);
+    translateText: async (_: unknown, { text, targetLanguage }: { text: string; targetLanguage?: string }, context: AuthContext) => {
+      text = boundedText(text, 4000);
+      if (targetLanguage && !/^[a-z]{2}_[A-Z]{2}$/.test(targetLanguage)) badInput();
+      await requireAiSlot(context);
+      return translateText(text, targetLanguage);
     }
   },
 
   Mutation: {
-    createPost: async (_: any, args: any) => {
+    createPost: async (_: unknown, args: {
+      authorId: string; caption?: string; imageUrl?: string; tone?: string; type?: string; location?: string;
+    }, context: AuthContext) => {
       const { authorId, caption, imageUrl, tone, type, location } = args;
+      await requireActor(context, authorId);
+      if ((caption?.length ?? 0) > 4000 || (tone?.length ?? 0) > 80 ||
+          (location?.length ?? 0) > 200 || (imageUrl?.length ?? 0) > 2048 ||
+          (imageUrl && !URL.canParse(imageUrl)) || (imageUrl && new URL(imageUrl).protocol !== "https:") ||
+          (type && type !== "FEED")) badInput();
       const newPost = await prisma.post.create({
         data: {
           authorId,
@@ -138,21 +194,25 @@ export const resolvers = {
       });
       return newPost;
     },
-    likePost: async (_: any, { userId, postId }: { userId: string, postId: string }) => {
-      // Simplistic create or ignore if already liked (could use upsert/find first)
-      const existing = await prisma.like.findUnique({
-        where: { userId_postId: { userId, postId } }
-      });
-      if (existing) return existing;
-
-      const like = await prisma.like.create({
-        data: { userId, postId }
-      });
-      pubsub.publish('POST_LIKED', { postLiked: like });
-      return like;
+    likePost: async (_: unknown, { userId, postId }: { userId: string; postId: string }, context: AuthContext) => {
+      await requireActor(context, userId);
+      identifier(postId);
+      try {
+        const like = await prisma.like.create({ data: { userId, postId } });
+        void pubsub.publish(`POST_LIKED:${postId}`, { postLiked: like });
+        return like;
+      } catch (error) {
+        if ((error as { code?: string }).code !== "P2002") throw error;
+        return prisma.like.findUniqueOrThrow({ where: { userId_postId: { userId, postId } } });
+      }
     },
-    createComment: async (_: any, { authorId, postId, content, parentId }: any) => {
+    createComment: async (_: unknown, { authorId, postId, content, parentId }: { authorId: string; postId: string; content: string; parentId?: string }, context: AuthContext) => {
+      await requireActor(context, authorId);
+      identifier(postId);
+      content = boundedText(content, 2000);
+      if (parentId && !await prisma.comment.findFirst({ where: { id: identifier(parentId), postId }, select: { id: true } })) badInput();
       // Check toxicity before allowing comment
+      await requireAiSlot(context);
       const toxicity = await detectToxicity(content);
       
       const newComment = await prisma.comment.create({
@@ -165,12 +225,14 @@ export const resolvers = {
         }
       });
       
-      pubsub.publish('COMMENT_ADDED', { commentAdded: newComment });
+      pubsub.publish(`COMMENT_ADDED:${postId}`, { commentAdded: newComment });
       return newComment;
     },
     sendMessage: async (_: unknown, { senderId, chatId, content }: { senderId: string; chatId: string; content: string }, context: AuthContext) => {
       const actor = await requireUserId(context);
       if (senderId !== actor) forbidden();
+      identifier(chatId);
+      content = boundedText(content, 4000);
       const newMessage = await prisma.$transaction(async tx => {
         const member = await tx.chatMember.findFirst({ where: { chatId, userId: actor }, select: { userId: true } });
         if (!member) forbidden();
@@ -180,7 +242,10 @@ export const resolvers = {
       pubsub.publish(`MESSAGE_SENT:${chatId}`, { messageSent: newMessage });
       return newMessage;
     },
-    generateImageCaptionBase64: async (_: any, { imageBufferBase64 }: { imageBufferBase64: string }) => {
+    generateImageCaptionBase64: async (_: unknown, { imageBufferBase64 }: { imageBufferBase64: string }, context: AuthContext) => {
+      if (!imageBufferBase64 || imageBufferBase64.length > 1_400_000 ||
+          imageBufferBase64.length % 4 !== 0 || !/^[A-Za-z0-9+/]+={0,2}$/.test(imageBufferBase64)) badInput();
+      await requireAiSlot(context);
       const buffer = Buffer.from(imageBufferBase64, 'base64');
       return await generateImageCaption(buffer);
     }
@@ -190,7 +255,7 @@ export const resolvers = {
     messageSent: {
       subscribe: async (parent: unknown, args: { chatId: string }, context: AuthContext, info: GraphQLResolveInfo) => {
         const userId = await requireUserId(context);
-        if (!await isChatMember(args.chatId, userId)) forbidden();
+        if (!await isChatMember(identifier(args.chatId), userId)) forbidden();
 
         const subscribe = withFilter(
           () => pubsub.asyncIterableIterator([`MESSAGE_SENT:${args.chatId}`]),
@@ -203,14 +268,25 @@ export const resolvers = {
       }
     },
     commentAdded: {
-      subscribe: () => pubsub.asyncIterableIterator(['COMMENT_ADDED'])
+      subscribe: async (_: unknown, { postId }: { postId: string }, context: AuthContext) => {
+        await requireUserId(context);
+        if (!await prisma.post.findUnique({ where: { id: identifier(postId) }, select: { id: true } })) forbidden();
+        return pubsub.asyncIterableIterator([`COMMENT_ADDED:${postId}`]);
+      }
     },
     postLiked: {
-      subscribe: () => pubsub.asyncIterableIterator(['POST_LIKED'])
+      subscribe: async (_: unknown, { postId }: { postId: string }, context: AuthContext) => {
+        await requireUserId(context);
+        if (!await prisma.post.findUnique({ where: { id: identifier(postId) }, select: { id: true } })) forbidden();
+        return pubsub.asyncIterableIterator([`POST_LIKED:${postId}`]);
+      }
     }
   },
 
   // Field Resolvers
+  User: {
+    posts: (user: { id: string }) => prisma.post.findMany({ where: { authorId: user.id }, take: 50 }),
+  },
   Post: {
     author: async (parent: any) => await prisma.user.findUnique({ where: { id: parent.authorId } }),
     likes: async (parent: any) => await prisma.like.findMany({ where: { postId: parent.id } }),

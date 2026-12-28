@@ -1,7 +1,6 @@
 export const typeDefs = `#graphql
   type User {
     id: ID!
-    email: String!
     username: String!
     name: String
     avatar: String
@@ -12,8 +11,6 @@ export const typeDefs = `#graphql
     createdAt: String!
     updatedAt: String!
     posts: [Post!]!
-    followers: [Follower!]!
-    following: [Follower!]!
   }
 
   type Post {
@@ -48,13 +45,6 @@ export const typeDefs = `#graphql
     id: ID!
     userId: String!
     postId: String!
-    createdAt: String!
-  }
-
-  type Follower {
-    id: ID!
-    followerId: String!
-    followingId: String!
     createdAt: String!
   }
 

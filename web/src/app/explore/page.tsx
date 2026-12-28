@@ -35,48 +35,33 @@ export default function ExploreSearch() {
   const [allItems, setAllItems] = useState<ExploreItem[]>([]);
   const [suggestedUsers, setSuggestedUsers] = useState<SearchResult[]>([]);
   const [loading, setLoading] = useState(true);
+  const [more, setMore] = useState(true);
+  const [error, setError] = useState("");
+
+  const loadPosts = async (offset: number) => {
+    setError("");
+    try {
+      const posts = await dbService.getPosts(offset);
+      const items: ExploreItem[] = posts.map(post => ({
+        id: post.id, image: post.imageUrl, authorId: post.authorId, authorName: post.authorName,
+        authorUsername: post.authorUsername, avatar: post.authorAvatar, caption: post.caption,
+        category: (post.tone || "ART").toUpperCase(), aspectClass: "aspect-[4/5]", trending: false,
+      }));
+      setMore(posts.length === 24);
+      setAllItems(previous => offset ? [...new Map([...previous, ...items].map(item => [item.id, item])).values()] : items);
+    } catch {
+      setError("Explore is temporarily unavailable.");
+    } finally { setLoading(false); }
+  };
 
   useEffect(() => {
-    const fetchData = async () => {
-      try {
-        const profiles = await dbService.getAllProfiles();
-        const posts = await dbService.getPosts();
-
-        setSuggestedUsers(
-          profiles.slice(0, 8).map((p: any) => ({
-            id: p.id,
-            fullName: p.full_name || p.username || "User",
-            username: p.username || "",
-            avatar:
-              p.avatar_url || "/images/avatar_marcus_1779191788520.png",
-          }))
-        );
-
-        setAllItems(
-          posts.map((p) => ({
-            id: p.id,
-            image: p.imageUrl,
-            authorId: p.authorId,
-            authorName: p.authorName,
-            authorUsername: p.authorUsername,
-            avatar: p.authorAvatar,
-            caption: p.caption,
-            category: (p.tone || "ART").toUpperCase(),
-            aspectClass: [
-              "aspect-[3/4]",
-              "aspect-[4/5]",
-              "aspect-[1/1]",
-            ][Math.floor(Math.random() * 3)],
-            trending: Math.random() > 0.7,
-          }))
-        );
-      } catch (err) {
-        console.error("Explore fetch failed", err);
-      } finally {
-        setLoading(false);
-      }
-    };
-    fetchData();
+    void loadPosts(0);
+    void dbService.getAllProfiles().then(profiles => {
+      setSuggestedUsers(profiles.map(profile => ({
+        id: profile.id, fullName: profile.full_name || profile.username || "User",
+        username: profile.username || "", avatar: profile.avatar_url || "/images/avatar_marcus_1779191788520.png",
+      })));
+    });
   }, []);
 
   // Debounced search
@@ -298,6 +283,8 @@ export default function ExploreSearch() {
           </div>
         </div>
 
+        {error && <p role="alert">{error} <button type="button" onClick={() => void loadPosts(allItems.length)}>Retry</button></p>}
+        {!loading && !error && filteredItems.length === 0 && <p>No posts in this view.</p>}
         {/* Dynamic Cards Grid */}
         {loading ? (
           <div className="flex flex-col items-center justify-center py-12 space-y-4">
@@ -327,7 +314,8 @@ export default function ExploreSearch() {
                 <img
                   className={`w-full ${item.aspectClass} object-cover`}
                   src={item.image}
-                  alt="Explore media"
+                  alt={item.caption || "Explore media"}
+                  loading="lazy"
                 />
                 <div className="p-3 bg-black/60 backdrop-blur-md flex items-center justify-between border-t border-primary/10">
                   <div className="flex items-center gap-2">
@@ -345,6 +333,7 @@ export default function ExploreSearch() {
             ))}
           </div>
         )}
+        {more && !loading && allItems.length > 0 && <button type="button" onClick={() => { setLoading(true); void loadPosts(allItems.length); }} className="my-4 text-primary">Load more posts</button>}
       </div>
     </div>
   );

@@ -1,8 +1,8 @@
-import React, { useState, useEffect, useRef } from "react";
-import { View, Text, FlatList, Image, TextInput, TouchableOpacity, StyleSheet, ActivityIndicator, KeyboardAvoidingView, Platform } from "react-native";
+import React, { useState, useEffect, useRef, useCallback } from "react";
+import { AppState, View, Text, FlatList, Image, TextInput, TouchableOpacity, StyleSheet, ActivityIndicator, KeyboardAvoidingView, Platform } from "react-native";
 import { SafeAreaView } from "react-native-safe-area-context";
 import { supabase } from "../../src/utils/supabase";
-import { router } from "expo-router";
+import { router, useFocusEffect } from "expo-router";
 import { dbService, RealChat, RealUser, FollowRequest } from "../../src/utils/dbService";
 import { COLORS, SPACING, RADIUS, FONTS } from "../../src/utils/theme";
 
@@ -17,15 +17,24 @@ export default function MessagesScreen() {
   const [loading, setLoading] = useState(true);
   const listRef = useRef<FlatList>(null);
 
-  const load = async () => {
+  const loadingChats = useRef(false);
+  const selectedId = useRef<string | undefined>(undefined);
+  const [error, setError] = useState("");
+  const [older, setOlder] = useState<RealChat["messages"]>([]);
+  const [loadingOlder, setLoadingOlder] = useState(false);
+  const [complete, setComplete] = useState(false);
+  const load = useCallback(async () => {
+    if (loadingChats.current || AppState.currentState !== "active") return;
+    loadingChats.current = true;
+    try {
     const { data: { session } } = await supabase.auth.getSession();
     const u = session ? await dbService.getActiveUser() : null;
     if (u?.id === session?.user.id && u) {
       setUser(u);
-      const [c, r] = await Promise.all([dbService.getChats(), dbService.getIncomingRequests()]);
+      const [c, r] = await Promise.all([dbService.getChats(selectedId.current), dbService.getIncomingRequests()]);
       const { data } = await supabase.auth.getSession();
       if (data.session?.user.id !== u.id) return;
-      setChats(c); setRequests(r);
+      setChats(c); setRequests(r); setError("");
     } else {
       setUser(null);
       setChats([]);
@@ -33,32 +42,73 @@ export default function MessagesScreen() {
       setSelectedChat(null);
       setMessage("");
     }
-    setLoading(false);
-  };
+    } catch {
+      setError("Messages are temporarily unavailable.");
+    } finally {
+      loadingChats.current = false;
+      setLoading(false);
+    }
+  }, []);
 
-  useEffect(() => {
+  useFocusEffect(useCallback(() => {
     void load();
     const interval = setInterval(load, 8000);
+    const appState = AppState.addEventListener("change", state => { if (state === "active") void load(); });
+    return () => { clearInterval(interval); appState.remove(); };
+  }, [load]));
+
+  useEffect(() => {
     const { data: { subscription } } = supabase.auth.onAuthStateChange((event) => {
       if (event === "SIGNED_OUT") {
         setUser(null);
         setChats([]);
         setRequests([]);
         setSelectedChat(null);
+        selectedId.current = undefined;
+        setOlder([]);
         setMessage("");
       }
     });
     return () => {
-      clearInterval(interval);
       subscription.unsubscribe();
     };
   }, []);
 
+  const currentChat = chats.find(chat => chat.id === selectedChat?.id);
+  const messages = [...new Map([...older, ...(currentChat?.messages ?? [])].map(message => [message.id, message])).values()];
+  const unreadIds = messages.filter(message => !message.isRead && message.senderId !== user?.id).map(message => message.id).join(",");
+  useEffect(() => {
+    if (!selectedChat || !user || !unreadIds) return;
+    const ids = new Set(unreadIds.split(","));
+    void dbService.markVisibleMessages(messages.filter(message => ids.has(message.id))).then(() => {
+      setOlder(previous => previous.map(message => ids.has(message.id) ? { ...message, isRead: true } : message));
+      void load();
+    }).catch(() => setError("Read receipts could not sync."));
+  // The receipt depends on the visible IDs. Polling rebuilds message objects.
+  // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, [selectedChat?.id, user?.id, unreadIds, load]);
+
+  const loadEarlier = async () => {
+    if (!currentChat || !messages[0] || loadingOlder) return;
+    setLoadingOlder(true);
+    try {
+      const page = await dbService.getOlderMessages(currentChat, messages[0]);
+      if (selectedId.current !== currentChat.id) return;
+      setOlder(previous => [...page, ...previous]);
+      setComplete(page.length < 50);
+    } catch {
+      setError("Earlier messages could not load.");
+    } finally {
+      setLoadingOlder(false);
+    }
+  };
+
   const sendMessage = async () => {
-    if (!message.trim() || !selectedChat || !user) return;
+    if (!message.trim() || !currentChat?.connected || !user) return;
     const txt = message; setMessage("");
-    if (!await dbService.sendMessage(selectedChat.id, txt)) {
+    if (!await dbService.sendMessage(currentChat.id, txt)) {
       setMessage(value => value || txt);
+      setError("Message could not be sent. Try again.");
       return;
     }
     await load();
@@ -78,11 +128,11 @@ export default function MessagesScreen() {
 
   // Chat window
   if (selectedChat) {
-    const msgs = chats.find(c => c.id === selectedChat.id)?.messages || selectedChat.messages;
+    const msgs = messages;
     return (
       <SafeAreaView style={{ flex: 1, backgroundColor: "#fff" }}>
         <View style={styles.chatHeader}>
-          <TouchableOpacity onPress={() => setSelectedChat(null)} style={{ padding: 8 }}><Text style={{ fontSize: 22 }}>←</Text></TouchableOpacity>
+          <TouchableOpacity onPress={() => { selectedId.current = undefined; setSelectedChat(null); setOlder([]); }} accessibilityLabel="Back to chats" style={{ padding: 8 }}><Text style={{ fontSize: 22 }}>←</Text></TouchableOpacity>
           <TouchableOpacity style={{ flexDirection: "row", alignItems: "center", flex: 1 }} onPress={() => router.push(`/user/${selectedChat.username || selectedChat.id}`)}>
             <Image source={{ uri: selectedChat.avatar }} style={styles.chatAvatar} />
             <View>
@@ -91,7 +141,9 @@ export default function MessagesScreen() {
             </View>
           </TouchableOpacity>
         </View>
-        <FlatList ref={listRef} data={msgs} keyExtractor={m => m.id} contentContainerStyle={{ padding: SPACING.lg, paddingBottom: 12 }}
+        <FlatList ref={listRef} data={msgs} keyExtractor={m => m.id}
+          ListHeaderComponent={msgs.length > 0 && !complete ? <TouchableOpacity onPress={loadEarlier} disabled={loadingOlder} accessibilityRole="button"><Text>{loadingOlder ? "Loading…" : "Load earlier messages"}</Text></TouchableOpacity> : null}
+          contentContainerStyle={{ padding: SPACING.lg, paddingBottom: 12 }}
           onContentSizeChange={() => listRef.current?.scrollToEnd({ animated: false })}
           renderItem={({ item: m }) => {
             const mine = m.senderId === user?.id;
@@ -106,10 +158,12 @@ export default function MessagesScreen() {
           }}
           ListEmptyComponent={<Text style={{ textAlign: "center", color: COLORS.onSurfaceVariant, marginTop: 40 }}>Say hello 👋</Text>}
         />
+        {error ? <Text accessibilityRole="alert" onPress={() => void load()}>{error} Tap to retry.</Text> : null}
+        {currentChat && !currentChat.connected ? <Text>Reconnect to send new messages.</Text> : null}
         <KeyboardAvoidingView behavior={Platform.OS === "ios" ? "padding" : undefined}>
           <View style={styles.inputRow}>
-            <TextInput style={styles.msgInput} placeholder={`Message @${selectedChat.username}...`} placeholderTextColor={COLORS.outline} value={message} onChangeText={setMessage} multiline />
-            <TouchableOpacity onPress={sendMessage} style={styles.sendBtn} disabled={!message.trim()}>
+            <TextInput style={styles.msgInput} placeholder={`Message @${selectedChat.username}...`} placeholderTextColor={COLORS.outline} value={message} onChangeText={setMessage} editable={!!currentChat?.connected} maxLength={4000} multiline />
+            <TouchableOpacity onPress={sendMessage} style={styles.sendBtn} disabled={!message.trim() || !currentChat?.connected} accessibilityLabel="Send message">
               <Text style={{ color: "#fff", fontSize: 18 }}>↑</Text>
             </TouchableOpacity>
           </View>
@@ -130,6 +184,7 @@ export default function MessagesScreen() {
         ))}
       </View>
 
+      {error ? <Text accessibilityRole="alert" onPress={() => void load()}>{error} Tap to retry.</Text> : null}
       {tab === "chats" ? (
         <>
           <View style={styles.searchBar}>
@@ -140,7 +195,7 @@ export default function MessagesScreen() {
             renderItem={({ item: c }) => {
               const last = c.messages[c.messages.length - 1];
               return (
-                <TouchableOpacity style={styles.chatRow} onPress={() => { setSelectedChat(c); void dbService.markMessagesAsRead(c.id).then(load); }}>
+                <TouchableOpacity style={styles.chatRow} onPress={() => { selectedId.current = c.id; setOlder([]); setComplete(false); setSelectedChat(c); void load(); }}>
                   <View style={{ position: "relative" }}>
                     <Image source={{ uri: c.avatar }} style={styles.chatRowAvatar} />
                     {c.unreadCount > 0 && <View style={styles.badge}><Text style={{ color: "#fff", fontSize: 10 }}>{c.unreadCount}</Text></View>}
@@ -174,7 +229,10 @@ export default function MessagesScreen() {
               </View>
               <View style={{ gap: 8 }}>
                 <TouchableOpacity onPress={() => acceptRequest(r)} style={styles.acceptBtn}><Text style={{ color: "#fff", ...FONTS.bold, fontSize: 13 }}>✓ Accept</Text></TouchableOpacity>
-                <TouchableOpacity onPress={() => dbService.rejectFollowRequest(r.id).then(() => setRequests(p => p.filter(x => x.id !== r.id)))} style={styles.rejectBtn}><Text style={{ color: COLORS.onSurfaceVariant, fontSize: 13 }}>Decline</Text></TouchableOpacity>
+                <TouchableOpacity onPress={() => dbService.rejectFollowRequest(r.id).then(success => {
+                  if (!success) setError("Could not decline the request.");
+                  return load();
+                })} style={styles.rejectBtn}><Text style={{ color: COLORS.onSurfaceVariant, fontSize: 13 }}>Decline</Text></TouchableOpacity>
               </View>
             </View>
           )}

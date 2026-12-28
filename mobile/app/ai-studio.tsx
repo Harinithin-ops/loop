@@ -19,6 +19,8 @@ import { router } from "expo-router";
 import Constants from "expo-constants";
 import { COLORS, SPACING, RADIUS, FONTS } from "../src/utils/theme";
 
+import { supabase } from "../src/utils/supabase";
+
 const { width } = Dimensions.get("window");
 
 // Auto-detect Next.js dev server host IP address in development
@@ -51,186 +53,75 @@ export default function AiStudioScreen() {
       setPulseIdx((prev) => (prev + 1) % phrases.length);
     }, 3000);
     return () => clearInterval(interval);
-  }, []);
+  }, [phrases.length]);
 
   // 1. Caption Generator State
   const [captionInput, setCaptionInput] = useState("");
   const [captionTone, setCaptionTone] = useState<"Cyberpunk" | "Minimalist" | "Hype">("Cyberpunk");
   const [generatedCaptions, setGeneratedCaptions] = useState<string[]>([]);
-  const [isGeneratingCaption, setIsGeneratingCaption] = useState(false);
 
   // 2. Toxicity Guard State
   const [toxicityInput, setToxicityInput] = useState("");
   const [toxicityResult, setToxicityResult] = useState<{ score: number; label: string; color: string } | null>(null);
-  const [isCheckingToxicity, setIsCheckingToxicity] = useState(false);
 
-  // 3. Fact Guard State
+  // 3. Claim Classifier State
   const [factInput, setFactInput] = useState("");
   const [factResult, setFactResult] = useState<{ score: number; label: string; details: string } | null>(null);
-  const [isCheckingFact, setIsCheckingFact] = useState(false);
 
   // 4. Translator State
   const [translateInput, setTranslateInput] = useState("");
   const [translateLang, setTranslateLang] = useState<"Spanish" | "French">("Spanish");
   const [translatedText, setTranslatedText] = useState("");
-  const [isTranslating, setIsTranslating] = useState(false);
 
-  const apiFetch = async (endpoint: string, body: any) => {
-    const baseUrl = getBaseApiUrl();
+  const [busy, setBusy] = useState(false);
+
+  async function runAi<T>(endpoint: string, body: object, apply: (result: T) => void) {
+    if (busy) return;
+    setBusy(true);
     try {
-      const response = await fetch(`${baseUrl}${endpoint}`, {
+      const { data: { session } } = await supabase.auth.getSession();
+      if (!session) throw new Error("Sign in to use AI Studio.");
+      const response = await fetch(getBaseApiUrl() + "/api/ai/" + endpoint + "/", {
         method: "POST",
-        headers: { "Content-Type": "application/json" },
+        headers: { "Content-Type": "application/json", Authorization: `Bearer ${session.access_token}` },
         body: JSON.stringify(body),
       });
-      return await response.json();
-    } catch (e) {
-      console.warn(`Fetch to ${endpoint} failed, utilizing local mock AI model fallback.`);
-      return null;
+      const result = await response.json();
+      if (!response.ok || result.source !== "model") {
+        throw new Error(typeof result.error === "string" ? result.error : "AI Studio is temporarily unavailable.");
+      }
+      apply(result as T);
+    } catch (error) {
+      Alert.alert("AI Studio", error instanceof Error ? error.message : "AI Studio is temporarily unavailable.");
+    } finally {
+      setBusy(false);
     }
-  };
+  }
 
-  // Caption generator handler
-  const handleGenerateCaptions = async () => {
+  const handleGenerateCaptions = () => {
     if (!captionInput.trim()) return;
-    setIsGeneratingCaption(true);
-
-    const data = await apiFetch("/api/ai/caption", { topic: captionInput, tone: captionTone });
-    
-    if (data && data.captions && data.captions.length > 0) {
-      setGeneratedCaptions(data.captions);
-    } else {
-      // Offline / Local AI simulation fallback
-      setTimeout(() => {
-        if (captionTone === "Cyberpunk") {
-          setGeneratedCaptions([
-            `⚡ Deep within the neon circuits of "${captionInput}". #CyberAesthetic #Lumina`,
-            `🌌 Neural matrices humming to the tune of "${captionInput}". #GridLife`,
-            `🔮 Holographic reflections of "${captionInput}" glowing at midnight. #NeonDrive`,
-          ]);
-        } else if (captionTone === "Minimalist") {
-          setGeneratedCaptions([
-            `Simplicity in "${captionInput}".`,
-            `Pure essence of "${captionInput}". ✨`,
-            `Focused on "${captionInput}". Less is more.`,
-          ]);
-        } else {
-          setGeneratedCaptions([
-            `🔥 BOOM! "${captionInput}" is breaking the internet! Let's go!`,
-            `👑 Undisputed energy on "${captionInput}". Drop a like if you agree! 🚀`,
-            `📢 High power, high vibes: "${captionInput}" is here to stay!`,
-          ]);
-        }
-        setIsGeneratingCaption(false);
-      }, 1000);
-      return;
-    }
-    setIsGeneratingCaption(false);
+    setGeneratedCaptions([]);
+    return runAi<{ captions: string[] }>("caption", { topic: captionInput, tone: captionTone }, result => setGeneratedCaptions(result.captions));
   };
 
-  // Toxicity check handler
-  const handleCheckToxicity = async (text: string) => {
-    setToxicityInput(text);
-    if (!text.trim()) {
-      setToxicityResult(null);
-      return;
-    }
-
-    setIsCheckingToxicity(true);
-    const data = await apiFetch("/api/ai/toxicity", { text });
-    
-    if (data && data.label) {
-      setToxicityResult({
-        score: data.score,
-        label: data.label,
-        color: data.color || "text-[#ef4444]",
-      });
-    } else {
-      // Local safety engine fallback
-      setTimeout(() => {
-        const toxicWords = ["hate", "kill", "stupid", "dumb", "ugly", "jerk", "idiot"];
-        const lower = text.toLowerCase();
-        const hasToxic = toxicWords.some(w => lower.includes(w));
-
-        if (hasToxic) {
-          setToxicityResult({
-            score: 87,
-            label: "Toxic Content Flagged",
-            color: COLORS.error,
-          });
-        } else {
-          setToxicityResult({
-            score: 2,
-            label: "Clean & Safe Content Verified",
-            color: COLORS.success,
-          });
-        }
-        setIsCheckingToxicity(false);
-      }, 600);
-      return;
-    }
-    setIsCheckingToxicity(false);
+  const handleCheckToxicity = () => {
+    if (!toxicityInput.trim()) return;
+    setToxicityResult(null);
+    return runAi<{ score: number; label: string }>("toxicity", { text: toxicityInput }, result => {
+      setToxicityResult({ ...result, color: result.score >= 70 ? COLORS.error : COLORS.primary });
+    });
   };
 
-  // Fact check handler
-  const handleCheckFact = async () => {
+  const handleCheckFact = () => {
     if (!factInput.trim()) return;
-    setIsCheckingFact(true);
-
-    const data = await apiFetch("/api/ai/factcheck", { text: factInput });
-    
-    if (data && data.label) {
-      setFactResult({
-        score: data.score,
-        label: data.label,
-        details: data.details,
-      });
-    } else {
-      // Simulated Fact Checker
-      setTimeout(() => {
-        const lower = factInput.toLowerCase();
-        if (lower.includes("flat") || lower.includes("fake") || lower.includes("conspiracy")) {
-          setFactResult({
-            score: 12,
-            label: "Highly Suspicious Claim",
-            details: "Standard scientific consensus heavily disproves this assertion. Marked as misinformation fallback.",
-          });
-        } else {
-          setFactResult({
-            score: 91,
-            label: "Verified Statement",
-            details: "Aligns with generally recognized facts and scientific literature on this topic.",
-          });
-        }
-        setIsCheckingFact(false);
-      }, 1000);
-      return;
-    }
-    setIsCheckingFact(false);
+    setFactResult(null);
+    return runAi<{ score: number; label: string; details: string }>("factcheck", { text: factInput }, setFactResult);
   };
 
-  // Translate handler
-  const handleTranslate = async () => {
+  const handleTranslate = () => {
     if (!translateInput.trim()) return;
-    setIsTranslating(true);
-
-    const data = await apiFetch("/api/ai/translate", { text: translateInput, targetLang: translateLang });
-    
-    if (data && data.translatedText) {
-      setTranslatedText(data.translatedText);
-    } else {
-      // Live mock translation Fallback
-      setTimeout(() => {
-        if (translateLang === "Spanish") {
-          setTranslatedText(`[Spanish translation of "${translateInput}"]`);
-        } else {
-          setTranslatedText(`[French translation of "${translateInput}"]`);
-        }
-        setIsTranslating(false);
-      }, 800);
-      return;
-    }
-    setIsTranslating(false);
+    setTranslatedText("");
+    return runAi<{ translatedText: string }>("translate", { text: translateInput, targetLang: translateLang }, result => setTranslatedText(result.translatedText));
   };
 
   const copyToClipboard = (text: string) => {
@@ -251,7 +142,7 @@ export default function AiStudioScreen() {
           </TouchableOpacity>
           <View style={styles.headerTitleWrap}>
             <Text style={styles.headerTitle}>AI Studio</Text>
-            <Text style={styles.headerSubtitle}>Lumina-4 Active</Text>
+            <Text style={styles.headerSubtitle}>AI tools</Text>
           </View>
           <View style={styles.aiBadge}>
             <View style={styles.pulseDot} />
@@ -311,7 +202,7 @@ export default function AiStudioScreen() {
               style={[styles.tabBtn, activeTab === "factcheck" && styles.tabBtnActive]}
             >
               <Text style={[styles.tabBtnText, activeTab === "factcheck" && styles.tabBtnTextActive]}>
-                🔍 Fact Guard
+                🔍 Claim Classifier
               </Text>
             </TouchableOpacity>
 
@@ -363,14 +254,14 @@ export default function AiStudioScreen() {
 
                 <TouchableOpacity
                   onPress={handleGenerateCaptions}
-                  disabled={isGeneratingCaption}
+                  disabled={busy}
                   style={styles.actionBtn}
                 >
                   <LinearGradient
                     colors={[COLORS.primary, COLORS.primaryLight]}
                     style={StyleSheet.absoluteFill}
                   />
-                  {isGeneratingCaption ? (
+                  {busy ? (
                     <ActivityIndicator color="#fff" />
                   ) : (
                     <Text style={styles.actionBtnText}>GENERATE AI CAPTION</Text>
@@ -400,7 +291,7 @@ export default function AiStudioScreen() {
               <View>
                 <Text style={styles.sectionTitle}>Community Toxicity Guard</Text>
                 <Text style={styles.sectionDesc}>
-                  Verify if your bios or comment replies comply with healthy community safety guidelines.
+                  Estimate whether text contains toxic language.
                 </Text>
 
                 <TextInput
@@ -408,11 +299,13 @@ export default function AiStudioScreen() {
                   placeholder="Type a comment or text to check safety rating..."
                   placeholderTextColor={COLORS.darkOnSurfaceVariant}
                   value={toxicityInput}
-                  onChangeText={handleCheckToxicity}
+                  onChangeText={setToxicityInput}
                   multiline
                 />
 
-                {isCheckingToxicity && <ActivityIndicator color={COLORS.primary} style={{ marginVertical: SPACING.md }} />}
+                <TouchableOpacity onPress={handleCheckToxicity} disabled={busy || !toxicityInput.trim()} accessibilityRole="button">
+                  <Text style={styles.sectionDesc}>{busy ? "Checking…" : "Check toxicity"}</Text>
+                </TouchableOpacity>
 
                 {toxicityResult && (
                   <View style={[styles.alertBox, { borderColor: toxicityResult.color + "40", backgroundColor: toxicityResult.color + "08" }]}>
@@ -432,9 +325,9 @@ export default function AiStudioScreen() {
             {/* 3. FACT GUARD CHECKER */}
             {activeTab === "factcheck" && (
               <View>
-                <Text style={styles.sectionTitle}>Fact Guard Checker</Text>
+                <Text style={styles.sectionTitle}>Claim Classifier Checker</Text>
                 <Text style={styles.sectionDesc}>
-                  Instantly scan factual statements to evaluate potential accuracy ratings.
+                  Classify text as a factual claim, opinion, or prediction.
                 </Text>
 
                 <TextInput
@@ -447,14 +340,14 @@ export default function AiStudioScreen() {
 
                 <TouchableOpacity
                   onPress={handleCheckFact}
-                  disabled={isCheckingFact}
+                  disabled={busy}
                   style={styles.actionBtn}
                 >
                   <LinearGradient
                     colors={[COLORS.primary, COLORS.primaryLight]}
                     style={StyleSheet.absoluteFill}
                   />
-                  {isCheckingFact ? (
+                  {busy ? (
                     <ActivityIndicator color="#fff" />
                   ) : (
                     <Text style={styles.actionBtnText}>SCAN CLAIM</Text>
@@ -464,10 +357,10 @@ export default function AiStudioScreen() {
                 {factResult && (
                   <View style={styles.factCard}>
                     <View style={{ flexDirection: "row", justifyContent: "space-between", marginBottom: SPACING.sm }}>
-                      <Text style={[styles.factLabel, factResult.score > 50 ? { color: COLORS.success } : { color: COLORS.error }]}>
+                      <Text style={[styles.factLabel, { color: COLORS.primary }]}>
                         {factResult.label}
                       </Text>
-                      <Text style={styles.factScore}>{factResult.score}% Accuracy</Text>
+                      <Text style={styles.factScore}>{factResult.score}% model confidence</Text>
                     </View>
                     <Text style={styles.factDetails}>{factResult.details}</Text>
                   </View>
@@ -507,14 +400,14 @@ export default function AiStudioScreen() {
 
                 <TouchableOpacity
                   onPress={handleTranslate}
-                  disabled={isTranslating}
+                  disabled={busy}
                   style={styles.actionBtn}
                 >
                   <LinearGradient
                     colors={[COLORS.primary, COLORS.primaryLight]}
                     style={StyleSheet.absoluteFill}
                   />
-                  {isTranslating ? (
+                  {busy ? (
                     <ActivityIndicator color="#fff" />
                   ) : (
                     <Text style={styles.actionBtnText}>TRANSLATE NOW</Text>
@@ -538,24 +431,6 @@ export default function AiStudioScreen() {
 
           </View>
 
-          {/* PULSE ANALYTICS FOOTER CARD */}
-          <View style={styles.pulseCard}>
-            <Text style={styles.pulseCardTitle}>Global AI Pulse</Text>
-            <View style={styles.pulseMetrics}>
-              <View style={styles.metricItem}>
-                <Text style={styles.metricVal}>1.2s</Text>
-                <Text style={styles.metricLabel}>Latency</Text>
-              </View>
-              <View style={[styles.metricItem, styles.metricDivider]}>
-                <Text style={styles.metricVal}>99.9%</Text>
-                <Text style={styles.metricLabel}>Accuracy</Text>
-              </View>
-              <View style={styles.metricItem}>
-                <Text style={[styles.metricVal, { color: COLORS.success }]}>Online</Text>
-                <Text style={styles.metricLabel}>Node Status</Text>
-              </View>
-            </View>
-          </View>
         </ScrollView>
       </KeyboardAvoidingView>
     </SafeAreaView>

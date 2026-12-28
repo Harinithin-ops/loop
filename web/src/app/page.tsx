@@ -1,17 +1,12 @@
 "use client";
 
-import React, { useState, useEffect, useRef } from "react";
+import { DiscoveryBento } from "@/components/DesignSystem";
+import React, { useState, useEffect, useRef, useCallback } from "react";
 import { dbService, RealPost, RealStory, RealUser } from "@/app/utils/dbService";
 import Link from "next/link";
 import PostDetailModal from "@/components/PostDetailModal";
 import { withTimeout, logInfo, logError } from "@/app/utils/mobileOptimization";
 
-interface Reaction {
-  emoji: string;
-  label: string;
-  count: number;
-  active: boolean;
-}
 
 export default function HomeFeed() {
   const [currentUser, setCurrentUser] = useState<RealUser | null>(null);
@@ -23,6 +18,22 @@ export default function HomeFeed() {
   // Active Story viewer modal — track by index for prev/next navigation
   const [activeStoryIndex, setActiveStoryIndex] = useState<number | null>(null);
   const activeStory = activeStoryIndex !== null ? stories[activeStoryIndex] ?? null : null;
+  const [storyMedia, setStoryMedia] = useState("");
+  const [storyError, setStoryError] = useState("");
+  useEffect(() => {
+    setStoryMedia("");
+    setStoryError("");
+    if (!activeStory) return;
+    let active = true;
+    void dbService.getStoryMedia(activeStory)
+      .then(url => { if (active) setStoryMedia(url); })
+      .catch(() => { if (active) setStoryError("This story is unavailable."); });
+    const expiry = setTimeout(() => {
+      setStoryMedia("");
+      setStoryError("This story has expired.");
+    }, Math.max(0, Date.parse(activeStory.expiresAt) - Date.now()));
+    return () => { active = false; clearTimeout(expiry); };
+  }, [activeStory]);
   const [storyProgress, setStoryProgress] = useState(0);
 
   // Swipe-down to close
@@ -36,7 +47,9 @@ export default function HomeFeed() {
   const [openMenuPostId, setOpenMenuPostId] = useState<string | null>(null);
 
   // Post reactions state map
-  const [postReactions, setPostReactions] = useState<Record<string, Reaction[]>>({});
+  const [morePosts, setMorePosts] = useState(true);
+  const [loadingMore, setLoadingMore] = useState(false);
+  const [postReactions, setPostReactions] = useState<Record<string, { count: number; liked: boolean }>>({});
 
   // AI assistant chat states
   const [aiAssistantOpen, setAiAssistantOpen] = useState(false);
@@ -48,8 +61,8 @@ export default function HomeFeed() {
   // Safety timeout ref — prevents infinite loading spinner
   const loadingTimeoutRef = useRef<any>(null);
 
-  const loadData = async (isInitial = false) => {
-    if (isInitial || (posts.length === 0 && stories.length === 0)) {
+  const loadData = useCallback(async (isInitial = false) => {
+    if (isInitial) {
       setLoading(true);
       setLoadError(false);
     }
@@ -65,26 +78,16 @@ export default function HomeFeed() {
       // Wrap each call with individual timeouts to prevent one slow API from blocking everything
       const [user, fetchedPosts, fetchedStories] = await Promise.all([
         withTimeout(dbService.getActiveUser(), 8000, null, "getActiveUser"),
-        withTimeout(dbService.getPosts(), 10000, [] as RealPost[], "getPosts"),
-        withTimeout(dbService.getStories(), 10000, [] as RealStory[], "getStories"),
+        dbService.getPosts(),
+        dbService.getStories(),
       ]);
 
       setCurrentUser(user);
       setPosts(fetchedPosts);
       setStories(fetchedStories);
 
-      // Initialize reactions for each post
-      const reactionsMap: Record<string, Reaction[]> = {};
-      fetchedPosts.forEach((post) => {
-        reactionsMap[post.id] = [
-          { emoji: "❤️", label: "Love", count: Math.floor(Math.random() * 200) + 15, active: false },
-          { emoji: "🔥", label: "Inspiring", count: Math.floor(Math.random() * 100) + 8, active: false },
-          { emoji: "💡", label: "Smart", count: Math.floor(Math.random() * 50) + 2, active: false },
-          { emoji: "🚀", label: "Motivating", count: Math.floor(Math.random() * 30) + 1, active: false },
-        ];
-      });
-      setPostReactions((prev) => ({ ...reactionsMap, ...prev }));
-
+      setMorePosts(fetchedPosts.length === 24);
+      setPostReactions(await dbService.getReactions("post", fetchedPosts.map(post => post.id)));
       if (isInitial) logInfo("Feed data loaded successfully");
     } catch (err) {
       logError("Error loading feed data:", err);
@@ -93,7 +96,7 @@ export default function HomeFeed() {
       if (loadingTimeoutRef.current) clearTimeout(loadingTimeoutRef.current);
       setLoading(false);
     }
-  };
+  }, []);
 
   useEffect(() => {
     loadData(true);
@@ -122,11 +125,11 @@ export default function HomeFeed() {
       window.removeEventListener("loop_app_resume", handleResume);
       window.removeEventListener("loop_online_sync", handleOnlineSync);
     };
-  }, []);
+  }, [loadData]);
 
   // Stories progress timer — auto-advance to next user's story when done
   useEffect(() => {
-    if (activeStoryIndex === null) return;
+    if (activeStoryIndex === null || !storyMedia) return;
     setStoryProgress(0);
     const interval = setInterval(() => {
       setStoryProgress((prev) => {
@@ -142,24 +145,32 @@ export default function HomeFeed() {
     }, 100);
 
     return () => clearInterval(interval);
-  }, [activeStoryIndex, stories.length]);
+  }, [activeStoryIndex, stories.length, storyMedia]);
 
-  const handleReact = (postId: string, reactionLabel: string) => {
-    const postReacs = postReactions[postId] || [];
-    const updated = postReacs.map((r) => {
-      if (r.label === reactionLabel) {
-        return {
-          ...r,
-          active: !r.active,
-          count: r.active ? r.count - 1 : r.count + 1,
-        };
-      }
-      return r;
-    });
-    setPostReactions({
-      ...postReactions,
-      [postId]: updated,
-    });
+  const handleReact = async (postId: string) => {
+    try {
+      await dbService.setReaction("post", postId, !postReactions[postId]?.liked);
+      const next = await dbService.getReactions("post", [postId]);
+      setPostReactions(previous => ({ ...previous, [postId]: next[postId] ?? { count: 0, liked: false } }));
+    } catch {
+      alert(currentUser ? "Could not save your reaction." : "Sign in to react.");
+    }
+  };
+
+  const loadMorePosts = async () => {
+    if (loadingMore) return;
+    setLoadingMore(true);
+    try {
+      const page = await dbService.getPosts(posts.length);
+      setMorePosts(page.length === 24);
+      setPosts(previous => [...new Map([...previous, ...page].map(post => [post.id, post])).values()]);
+      const reactions = await dbService.getReactions("post", page.map(post => post.id));
+      setPostReactions(previous => ({ ...previous, ...reactions }));
+    } catch {
+      setLoadError(true);
+    } finally {
+      setLoadingMore(false);
+    }
   };
 
   const handleApplyCaption = (postId: string, suggestion: string) => {
@@ -175,7 +186,7 @@ export default function HomeFeed() {
 
   const handleEditSubmit = async (postId: string) => {
     if (!editCaption.trim()) return;
-    await dbService.updatePost(postId, editCaption);
+    if (!await dbService.updatePost(postId, editCaption)) { alert("Could not save your edit."); return; }
     setPosts(
       posts.map((p) => (p.id === postId ? { ...p, caption: editCaption } : p))
     );
@@ -291,11 +302,7 @@ export default function HomeFeed() {
           posts.map((post) => {
             const isOwner = currentUser?.id === post.authorId;
             const isEditing = editingPostId === post.id;
-            const reacs = postReactions[post.id] || [];
-            const loveReaction = reacs.find((r) => r.label === "Love") || {
-              active: false,
-              count: 0,
-            };
+            const loveReaction = postReactions[post.id];
 
             return (
               <div
@@ -458,7 +465,8 @@ export default function HomeFeed() {
                   <img
                     className="w-full h-full object-cover group-hover:scale-[1.01] transition-transform duration-700"
                     src={post.imageUrl}
-                    alt="Post Media"
+                    loading="lazy"
+                    alt={post.caption ? "Media for " + post.caption.slice(0, 80) : "Post media"}
                   />
                   <div className="absolute inset-0 bg-gradient-to-t from-black/60 via-transparent to-transparent opacity-0 group-hover:opacity-100 transition-opacity duration-300 pointer-events-none" />
                 </div>
@@ -468,14 +476,14 @@ export default function HomeFeed() {
                   <div className="flex items-center gap-4">
                     {/* Like Heart */}
                     <button
-                      onClick={() => handleReact(post.id, "Love")}
+                      onClick={() => handleReact(post.id)} aria-label="Like post" aria-pressed={!!loveReaction?.liked}
                       className="hover:scale-110 active:scale-95 transition-transform"
                     >
                       <span
                         className={`material-symbols-outlined text-[26px] ${
-                          loveReaction?.active ? "text-red-500 fill-current" : "text-on-surface"
+                          loveReaction?.liked ? "text-red-500 fill-current" : "text-on-surface"
                         }`}
-                        style={loveReaction?.active ? { fontVariationSettings: "'FILL' 1" } : {}}
+                        style={loveReaction?.liked ? { fontVariationSettings: "'FILL' 1" } : {}}
                       >
                         favorite
                       </span>
@@ -634,6 +642,8 @@ export default function HomeFeed() {
       )}
 
       {/* Glassmorphic Instagram-style Story Viewer Modal */}
+      <DiscoveryBento />
+      {morePosts && posts.length > 0 && <button type="button" disabled={loadingMore} onClick={loadMorePosts} className="my-4 text-sm font-semibold text-primary">{loadingMore ? "Loading…" : "Load more posts"}</button>}
       {activeStory && activeStoryIndex !== null && (
         <div
           className="fixed inset-0 bg-black/95 backdrop-blur-xl flex items-center justify-center z-[200] animate-in fade-in duration-200"
@@ -715,11 +725,7 @@ export default function HomeFeed() {
 
               {/* Story visual media */}
               <div className="w-full h-full flex items-center justify-center relative">
-                <img
-                  className="w-full h-full object-contain"
-                  src={activeStory.mediaUrl}
-                  alt="Story Visual content"
-                />
+                {storyMedia ? <img className="w-full h-full object-contain" src={storyMedia} alt="Story" /> : <p role="status" className="text-white">{storyError || "Loading story…"}</p>}
               </div>
 
               {/* LEFT tap zone — go to previous user's story */}

@@ -13,7 +13,31 @@ export default function HomeScreen() {
   const [stories, setStories] = useState<RealStory[]>([]);
   const [refreshing, setRefreshing] = useState(false);
   const [loading, setLoading] = useState(true);
+  const [postReactions, setPostReactions] = useState<Record<string, { count: number; liked: boolean }>>({});
+  const [morePosts, setMorePosts] = useState(true);
+  const [paging, setPaging] = useState(false);
+  const [feedError, setFeedError] = useState("");
+  const [commentPost, setCommentPost] = useState<RealPost | null>(null);
+  const [comments, setComments] = useState<Awaited<ReturnType<typeof dbService.getPostComments>>>([]);
+  const [comment, setComment] = useState("");
+  const [commentBusy, setCommentBusy] = useState(false);
   const [activeStory, setActiveStory] = useState<RealStory | null>(null);
+  const [storyMedia, setStoryMedia] = useState("");
+  const [storyError, setStoryError] = useState("");
+  useEffect(() => {
+    setStoryMedia("");
+    setStoryError("");
+    if (!activeStory) return;
+    let active = true;
+    void dbService.getStoryMedia(activeStory)
+      .then(url => { if (active) setStoryMedia(url); })
+      .catch(() => { if (active) setStoryError("This story is unavailable."); });
+    const expiry = setTimeout(() => {
+      setStoryMedia("");
+      setStoryError("This story has expired.");
+    }, Math.max(0, Date.parse(activeStory.expiresAt) - Date.now()));
+    return () => { active = false; clearTimeout(expiry); };
+  }, [activeStory]);
   const [createModal, setCreateModal] = useState(false);
   const [createType, setCreateType] = useState<"post" | "story">("post");
   const [caption, setCaption] = useState("");
@@ -23,11 +47,12 @@ export default function HomeScreen() {
   const load = useCallback(async () => {
     try {
       const [u, p, s] = await Promise.all([dbService.getActiveUser(), dbService.getPosts(), dbService.getStories()]);
-      setUser(u); setPosts(p); setStories(s);
-    } catch {} finally { setLoading(false); setRefreshing(false); }
+      setUser(u); setPosts(p); setStories(s); setMorePosts(p.length === 24); setFeedError("");
+      setPostReactions(await dbService.getReactions("post", p.map(post => post.id)));
+    } catch { setFeedError("Could not load your feed. Pull to retry."); } finally { setLoading(false); setRefreshing(false); }
   }, []);
 
-  useEffect(() => { load(); }, []);
+  useEffect(() => { void load(); }, [load]);
 
   const pickImage = async () => {
     const result = await ImagePicker.launchImageLibraryAsync({ mediaTypes: ImagePicker.MediaTypeOptions.Images, quality: 0.8 });
@@ -40,8 +65,8 @@ export default function HomeScreen() {
     try {
       const folder = createType === "story" ? "stories" : "posts";
       const url = await uploadFileToStorage(pickedUri, folder, "image/jpeg");
-      if (createType === "story") { await dbService.addStory(url); }
-      else { await dbService.createPost(caption, url); }
+      const saved = createType === "story" ? await dbService.addStory(url) : await dbService.createPost(caption, url);
+      if (!saved) throw new Error("Could not publish. Try again.");
       setCreateModal(false); setCaption(""); setPickedUri(null);
       load();
     } catch (e: any) { Alert.alert("Upload Failed", e.message); } finally { setUploading(false); }
@@ -55,6 +80,53 @@ export default function HomeScreen() {
       <Text style={styles.storyName} numberOfLines={1}>{item.userUsername || item.userName}</Text>
     </TouchableOpacity>
   );
+
+  const loadMore = async () => {
+    if (paging || !morePosts) return;
+    setPaging(true);
+    try {
+      const page = await dbService.getPosts(posts.length);
+      setMorePosts(page.length === 24);
+      setPosts(previous => [...new Map([...previous, ...page].map(post => [post.id, post])).values()]);
+      const next = await dbService.getReactions("post", page.map(post => post.id));
+      setPostReactions(previous => ({ ...previous, ...next }));
+    } catch {
+      setFeedError("Could not load more posts. Pull to retry.");
+    } finally {
+      setPaging(false);
+    }
+  };
+
+  const toggleLike = async (item: RealPost) => {
+    try {
+      await dbService.setReaction("post", item.id, !postReactions[item.id]?.liked);
+      const next = await dbService.getReactions("post", [item.id]);
+      setPostReactions(previous => ({ ...previous, [item.id]: next[item.id] ?? { count: 0, liked: false } }));
+    } catch {
+      Alert.alert(user ? "Could not save your reaction." : "Sign in to react.");
+    }
+  };
+
+  const openComments = async (item: RealPost) => {
+    setComments([]);
+    setComment("");
+    setCommentPost(item);
+    setCommentBusy(true);
+    try { setComments(await dbService.getPostComments(item.id)); }
+    catch { Alert.alert("Could not load comments."); }
+    finally { setCommentBusy(false); }
+  };
+
+  const submitComment = async () => {
+    if (!commentPost || !comment.trim() || commentBusy) return;
+    setCommentBusy(true);
+    try {
+      await dbService.addPostComment(commentPost.id, comment);
+      setComment("");
+      setComments(await dbService.getPostComments(commentPost.id));
+    } catch { Alert.alert("Could not post comment."); }
+    finally { setCommentBusy(false); }
+  };
 
   const renderPost = ({ item }: { item: RealPost }) => (
     <View style={styles.postCard}>
@@ -75,8 +147,8 @@ export default function HomeScreen() {
         </ScrollView>
       )}
       <View style={styles.postActions}>
-        <TouchableOpacity style={styles.actionBtn}><Text style={styles.actionIcon}>❤️</Text><Text style={styles.actionCount}>Like</Text></TouchableOpacity>
-        <TouchableOpacity style={styles.actionBtn}><Text style={styles.actionIcon}>💬</Text><Text style={styles.actionCount}>Comment</Text></TouchableOpacity>
+        <TouchableOpacity style={styles.actionBtn} onPress={() => toggleLike(item)} accessibilityLabel="Like post" accessibilityState={{ selected: !!postReactions[item.id]?.liked }}><Text style={styles.actionIcon}>❤️</Text><Text style={styles.actionCount}>{postReactions[item.id]?.count ?? 0}</Text></TouchableOpacity>
+        <TouchableOpacity style={styles.actionBtn} accessibilityLabel="Comments" onPress={() => openComments(item)}><Text style={styles.actionIcon}>💬</Text><Text style={styles.actionCount}>Comment</Text></TouchableOpacity>
         <TouchableOpacity style={styles.actionBtn}><Text style={styles.actionIcon}>🔗</Text><Text style={styles.actionCount}>Share</Text></TouchableOpacity>
       </View>
     </View>
@@ -97,6 +169,8 @@ export default function HomeScreen() {
       </View>
 
       <FlatList
+        onEndReached={loadMore} onEndReachedThreshold={0.5}
+        ListFooterComponent={feedError ? <Text accessibilityRole="alert">{feedError}</Text> : null}
         data={posts}
         keyExtractor={i => i.id}
         renderItem={renderPost}
@@ -113,12 +187,23 @@ export default function HomeScreen() {
       />
 
       {/* Story Viewer Modal */}
+      <Modal visible={!!commentPost} onRequestClose={() => setCommentPost(null)}>
+        <SafeAreaView style={{ flex: 1, padding: SPACING.lg }}>
+          <TouchableOpacity onPress={() => setCommentPost(null)} accessibilityRole="button"><Text>Close comments</Text></TouchableOpacity>
+          <FlatList data={comments} keyExtractor={item => item.id} renderItem={({ item }) => (
+            <Text style={{ paddingVertical: 8 }}>{item.authorUsername}: {item.text}</Text>
+          )} ListEmptyComponent={<Text>{commentBusy ? "Loading…" : "No comments yet."}</Text>} />
+          <TextInput value={comment} onChangeText={setComment} editable={!!user && !commentBusy} maxLength={2000}
+            accessibilityLabel="Comment" placeholder={user ? "Add a comment…" : "Sign in to comment"} />
+          <TouchableOpacity onPress={submitComment} disabled={!user || commentBusy || !comment.trim()} accessibilityRole="button"><Text>Post comment</Text></TouchableOpacity>
+        </SafeAreaView>
+      </Modal>
       <Modal visible={!!activeStory} transparent animationType="fade">
         <View style={styles.storyModal}>
           <TouchableOpacity style={styles.storyClose} onPress={() => setActiveStory(null)}>
             <Text style={{ color: "#fff", fontSize: 28 }}>✕</Text>
           </TouchableOpacity>
-          {activeStory && <Image source={{ uri: activeStory.mediaUrl }} style={styles.storyFullImg} resizeMode="contain" />}
+          {storyMedia ? <Image source={{ uri: storyMedia }} style={styles.storyFullImg} resizeMode="contain" /> : <Text style={{ color: "#fff" }}>{storyError || "Loading story…"}</Text>}
           {activeStory && (
             <View style={styles.storyUserRow}>
               <Image source={{ uri: activeStory.userAvatar }} style={{ width: 36, height: 36, borderRadius: 18, marginRight: 8 }} />

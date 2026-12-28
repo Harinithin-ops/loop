@@ -1,6 +1,6 @@
 "use client";
 
-import React, { useState, useEffect } from "react";
+import React, { useState, useEffect, useCallback } from "react";
 import { useParams, useRouter, useSearchParams } from "next/navigation";
 import {
   dbService,
@@ -35,10 +35,26 @@ export default function UserClientPage() {
 
   // Story viewer
   const [activeStory, setActiveStory] = useState<RealStory | null>(null);
+  const [storyMedia, setStoryMedia] = useState("");
+  const [storyError, setStoryError] = useState("");
+  useEffect(() => {
+    setStoryMedia("");
+    setStoryError("");
+    if (!activeStory) return;
+    let active = true;
+    void dbService.getStoryMedia(activeStory)
+      .then(url => { if (active) setStoryMedia(url); })
+      .catch(() => { if (active) setStoryError("This story is unavailable."); });
+    const expiry = setTimeout(() => {
+      setStoryMedia("");
+      setStoryError("This story has expired.");
+    }, Math.max(0, Date.parse(activeStory.expiresAt) - Date.now()));
+    return () => { active = false; clearTimeout(expiry); };
+  }, [activeStory]);
   const [storyProgress, setStoryProgress] = useState(0);
   const [activePost, setActivePost] = useState<RealPost | null>(null);
 
-  const loadProfile = async () => {
+  const loadProfile = useCallback(async () => {
     setLoading(true);
     try {
       const me = await dbService.getActiveUser();
@@ -77,15 +93,15 @@ export default function UserClientPage() {
     } finally {
       setLoading(false);
     }
-  };
+  }, [router, username]);
 
   useEffect(() => {
-    loadProfile();
-  }, [username]);
+    void loadProfile();
+  }, [loadProfile]);
 
   // Story progress timer
   useEffect(() => {
-    if (!activeStory) return;
+    if (!activeStory || !storyMedia) return;
     setStoryProgress(0);
     const interval = setInterval(() => {
       setStoryProgress((prev) => {
@@ -97,7 +113,7 @@ export default function UserClientPage() {
       });
     }, 100);
     return () => clearInterval(interval);
-  }, [activeStory]);
+  }, [activeStory, storyMedia]);
 
   const handleFollowAction = async () => {
     if (!profile || !currentUser) return;
@@ -279,7 +295,7 @@ export default function UserClientPage() {
                     <div className="w-16 h-16 rounded-full story-gradient p-[2px] group-hover:scale-105 transition-transform">
                       <div className="w-full h-full rounded-full overflow-hidden border-2 border-white">
                         <img
-                          src={story.mediaUrl}
+                          src={story.userAvatar}
                           alt="Story"
                           className="w-full h-full object-cover"
                         />
@@ -427,11 +443,7 @@ export default function UserClientPage() {
               </div>
 
               <div className="w-full h-full flex items-center justify-center relative">
-                <img
-                  className="w-full h-full object-contain"
-                  src={activeStory.mediaUrl}
-                  alt="Story content"
-                />
+                {storyMedia ? <img className="w-full h-full object-contain" src={storyMedia} alt="Story" /> : <p role="status" className="text-white">{storyError || "Loading story…"}</p>}
               </div>
             </div>
           </div>

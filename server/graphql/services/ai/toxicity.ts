@@ -1,10 +1,8 @@
+import { GraphQLError } from "graphql";
 /**
  * Toxicity Detection Service
  * Model: unitary/toxic-bert via Hugging Face Inference API
  */
-
-import dotenv from 'dotenv';
-dotenv.config();
 
 const HF_API_KEY = process.env.HF_API_KEY;
 const MODEL_URL = 'https://api-inference.huggingface.co/models/unitary/toxic-bert';
@@ -21,14 +19,12 @@ export interface ToxicityResult {
  * @param text The comment or post content to check
  */
 export async function detectToxicity(text: string): Promise<ToxicityResult> {
-  if (!HF_API_KEY) {
-    console.warn("HF_API_KEY is not defined. Skipping AI Toxicity check.");
-    return { isToxic: false, score: 0, label: 'neutral', details: {} };
-  }
+  if (!HF_API_KEY) throw new GraphQLError("AI is temporarily unavailable", { extensions: { code: "SERVICE_UNAVAILABLE" } });
 
   try {
     const response = await fetch(MODEL_URL, {
       headers: { Authorization: `Bearer ${HF_API_KEY}`, 'Content-Type': 'application/json' },
+      signal: AbortSignal.timeout(8000),
       method: 'POST',
       body: JSON.stringify({ inputs: text }),
     });
@@ -69,9 +65,8 @@ export async function detectToxicity(text: string): Promise<ToxicityResult> {
       };
     }
 
-    return { isToxic: false, score: 0, label: 'neutral', details: {} };
-  } catch (error) {
-    console.error('Error in detectToxicity:', error);
-    return { isToxic: false, score: 0, label: 'neutral', details: {} };
+    throw new GraphQLError("AI is temporarily unavailable", { extensions: { code: "SERVICE_UNAVAILABLE" } });
+  } catch {
+    throw new GraphQLError("AI is temporarily unavailable", { extensions: { code: "SERVICE_UNAVAILABLE" } });
   }
 }

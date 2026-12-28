@@ -6,7 +6,7 @@ import { supabase } from "./supabase";
 const VERCEL_DEPLOYMENT = "https://loop-ochre-gamma.vercel.app";
 
 function getApiUrl(path: string): string {
-  let normalizedPath = path;
+  const normalizedPath = path;
   if (typeof window === "undefined") return normalizedPath;
   const proto = window.location.protocol;
   const host = window.location.hostname;
@@ -113,6 +113,7 @@ export interface RealNotification {
 }
 
 export interface RealChat {
+  connected: boolean;
   id: string;
   name: string;
   username: string;
@@ -155,26 +156,6 @@ export const DEMO_PROFILES: any[] = [];
 // when sim/demo IDs are used in Supabase queries on UUID-typed columns
 const UUID_REGEX = /^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/i;
 export const isValidUUID = (id: string): boolean => UUID_REGEX.test(id);
-
-export const getLocalStories = (): RealStory[] => {
-  if (typeof window === "undefined") return [];
-  try {
-    const raw = sessionStorage.getItem("loop_local_stories") ||
-                localStorage.getItem("loop_local_stories");
-    return raw ? JSON.parse(raw) : [];
-  } catch {
-    return [];
-  }
-};
-
-export const saveLocalStories = (stories: RealStory[]) => {
-  if (typeof window === "undefined") return;
-  try {
-    sessionStorage.setItem("loop_local_stories", JSON.stringify(stories));
-    localStorage.setItem("loop_local_stories", JSON.stringify(stories));
-    window.dispatchEvent(new Event("loop_feed_refresh"));
-  } catch {}
-};
 
 async function getSignedInUserId(): Promise<string | null> {
   const { data } = await supabase.auth.getSession();
@@ -242,7 +223,7 @@ const getProfile = async (userId: string) => {
     try {
       const { data, error } = await supabase
         .from("profiles")
-        .select("*")
+        .select("id, full_name, username, avatar_url, bio")
         .eq("id", userId)
         .single();
       if (error) {
@@ -259,7 +240,7 @@ const getProfile = async (userId: string) => {
     username: dbProfile?.username || "",
     avatar: localAvatar || dbProfile?.avatar_url || "/images/avatar_marcus_1779191788520.png",
     bio: localBio || dbProfile?.bio || "",
-    gmail: localGmail || dbProfile?.gmail || "",
+    gmail: localGmail || "",
   };
 
   profileCache.set(userId, result);
@@ -271,14 +252,16 @@ const getProfile = async (userId: string) => {
 // Upload a file to Supabase Storage and return its public URL
 async function uploadFileToStorage(file: File, folder: string): Promise<string> {
   const ext = file.name.split(".").pop() || "png";
-  const fileName = `${folder}/${Date.now()}_${Math.random().toString(36).substring(2, 8)}.${ext}`;
+  const { data: { session } } = await supabase.auth.getSession();
+  if (!session) throw new Error("Sign in to upload media.");
+  const fileName = `${session.user.id}/${folder}/${Date.now()}_${Math.random().toString(36).substring(2, 8)}.${ext}`;
 
-  const { data, error } = await supabase.storage
-    .from("media")
-    .upload(fileName, file, { cacheControl: "3600", upsert: false });
+  const bucket = folder === "stories" ? "story-media" : "media";
+  const { data, error } = await supabase.storage.from(bucket).upload(fileName, file, { cacheControl: "3600", upsert: false });
 
   if (error) throw new Error("Upload failed: " + error.message);
 
+  if (bucket === "story-media") return data.path;
   const { data: urlData } = supabase.storage.from("media").getPublicUrl(data.path);
   return urlData.publicUrl;
 }
@@ -299,7 +282,68 @@ if (typeof window !== "undefined") {
   });
 }
 
+type ChatMessageRow = {
+  id: string;
+  senderId: string;
+  content: string;
+  createdAt: string;
+  isRead: boolean | null;
+  status: "sent" | "delivered" | "read" | null;
+};
+type ChatListRow = {
+  partner_id: string;
+  name: string | null;
+  username: string | null;
+  avatar: string | null;
+  connected: boolean;
+  unread: number | string;
+  latest_at: string | null;
+  messages: ChatMessageRow[];
+};
+
 export const dbService = {
+  async getReactions(type: "post" | "reel", ids: string[]): Promise<Record<string, { count: number; liked: boolean }>> {
+    if (ids.length === 0) return {};
+    const { data, error } = await supabase.rpc("loop_reaction_counts", { item_type: type, item_ids: ids });
+    if (error) throw error;
+    return Object.fromEntries((data as { item_id: string; likes: number | string; liked: boolean }[])
+      .map(row => [row.item_id, { count: Number(row.likes), liked: row.liked }]));
+  },
+
+  async setReaction(type: "post" | "reel", itemId: string, liked: boolean): Promise<void> {
+    const userId = await getSignedInUserId();
+    if (!userId) throw new Error("Sign in to react.");
+    const table = supabase.from(type === "post" ? "post_reactions" : "reel_reactions");
+    const { error } = liked
+      ? await table.upsert({ item_id: itemId, user_id: userId }, { ignoreDuplicates: true })
+      : await table.delete().eq("item_id", itemId).eq("user_id", userId);
+    if (error) throw error;
+  },
+
+  async getPostComments(postId: string) {
+    const { data, error } = await supabase.from("post_comments").select("id, author_id, content, created_at")
+      .eq("post_id", postId).order("created_at", { ascending: false }).order("id", { ascending: false }).limit(50);
+    if (error) throw error;
+    return Promise.all((data ?? []).reverse().map(async comment => {
+      const author = await getProfile(comment.author_id);
+      return {
+        id: comment.id,
+        authorName: author.name,
+        authorUsername: author.username,
+        authorAvatar: author.avatar,
+        text: comment.content,
+        createdAt: new Date(comment.created_at).toLocaleString(),
+      };
+    }));
+  },
+
+  async addPostComment(postId: string, content: string): Promise<void> {
+    const userId = await getSignedInUserId();
+    if (!userId) throw new Error("Sign in to comment.");
+    const { error } = await supabase.from("post_comments").insert({ post_id: postId, author_id: userId, content: content.trim() });
+    if (error) throw error;
+  },
+
   // =================== AUTH ===================
 
   async ensureProfileExists(user: RealUser): Promise<void> {
@@ -330,6 +374,7 @@ export const dbService = {
   async syncActiveUserInBackground(userId: string, email?: string) {
     try {
       const profile = await getProfile(userId);
+      const { data: contact } = await supabase.rpc("loop_own_contact");
       const userObj = {
         id: userId,
         email: email || "",
@@ -337,7 +382,7 @@ export const dbService = {
         username: profile.username || "real_user",
         avatar: profile.avatar || "/images/avatar_marcus_1779191788520.png",
         bio: profile.bio || "Active User Bio",
-        gmail: profile.gmail || email || "",
+        gmail: typeof contact === "string" ? contact : email || "",
       };
       setStoredActiveUser(userObj);
       cachedActiveUser = userObj;
@@ -391,6 +436,7 @@ export const dbService = {
         }
 
         const profile = await getProfile(session.user.id);
+        const { data: contact } = await supabase.rpc("loop_own_contact");
         const userObj = {
           id: session.user.id,
           email: session.user.email || "",
@@ -400,7 +446,7 @@ export const dbService = {
           username: profile.username || session.user.user_metadata?.username || session.user.email?.split("@")[0] || "real_user",
           avatar: profile.avatar || "/images/avatar_marcus_1779191788520.png",
           bio: profile.bio || "Active User Bio",
-          gmail: profile.gmail || session.user.email || "",
+          gmail: typeof contact === "string" ? contact : session.user.email || "",
         };
         await this.ensureProfileExists(userObj);
         setStoredActiveUser(userObj);
@@ -429,7 +475,7 @@ export const dbService = {
   async getAllProfiles() {
     let list: any[] = [];
     try {
-      const { data } = await supabase.from("profiles").select("*");
+      const { data } = await supabase.from("profiles").select("id, full_name, username, avatar_url, bio").order("id").limit(8);
       if (data) list = data;
     } catch (e) {
       console.warn("Supabase getAllProfiles failed:", e);
@@ -444,14 +490,14 @@ export const dbService = {
       if (isValidUUID(username)) {
         const { data } = await supabase
           .from("profiles")
-          .select("*")
+          .select("id, full_name, username, avatar_url, bio")
           .eq("id", username)
           .single();
         profileData = data;
       } else {
         const { data } = await supabase
           .from("profiles")
-          .select("*")
+          .select("id, full_name, username, avatar_url, bio")
           .ilike("username", username)
           .maybeSingle();
         profileData = data;
@@ -480,7 +526,7 @@ export const dbService = {
 
     return {
       id: profileData.id,
-      email: profileData.gmail || profileData.email || "",
+      email: "",
       fullName: profileData.full_name || profileData.username || "User",
       username: profileData.username || "",
       avatar: profileData.avatar_url || "/images/avatar_marcus_1779191788520.png",
@@ -488,7 +534,6 @@ export const dbService = {
       followerCount,
       followingCount,
       postCount,
-      gmail: profileData.gmail || "",
     };
   },
 
@@ -498,7 +543,7 @@ export const dbService = {
       try {
         const { data } = await supabase
           .from("profiles")
-          .select("*")
+          .select("id, full_name, username, avatar_url, bio")
           .eq("id", userId)
           .single();
         profileData = data;
@@ -527,7 +572,7 @@ export const dbService = {
 
     return {
       id: profileData.id,
-      email: profileData.email || "",
+      email: "",
       fullName: profileData.full_name || profileData.username || "User",
       username: profileData.username || "",
       avatar: profileData.avatar_url || "/images/avatar_marcus_1779191788520.png",
@@ -651,14 +696,14 @@ export const dbService = {
     // 1. Fetch exact match by username
     const { data: exactMatch } = await supabase
       .from("profiles")
-      .select("*")
+      .select("id, full_name, username, avatar_url, bio")
       .eq("username", cleanQuery)
       .maybeSingle();
 
     // 2. Fetch partial matches by username or full name
     const { data: partialMatches } = await supabase
       .from("profiles")
-      .select("*")
+      .select("id, full_name, username, avatar_url, bio")
       .or(`username.ilike.%${cleanQuery}%,full_name.ilike.%${cleanQuery}%`)
       .limit(20);
 
@@ -704,11 +749,11 @@ export const dbService = {
 
   // =================== POSTS ===================
 
-  async getPosts(): Promise<RealPost[]> {
+  async getPosts(offset = 0): Promise<RealPost[]> {
     const { data, error } = await supabase
       .from("posts")
       .select("*")
-      .order("createdAt", { ascending: false });
+      .order("createdAt", { ascending: false }).order("id", { ascending: false }).range(offset, offset + 23);
 
     if (error || !data) return [];
 
@@ -719,7 +764,7 @@ export const dbService = {
       try {
         const { data: dbProfiles } = await supabase
           .from("profiles")
-          .select("*")
+          .select("id, full_name, username, avatar_url, bio")
           .in("id", missingIds);
         if (dbProfiles) {
           dbProfiles.forEach((p: any) => {
@@ -728,7 +773,7 @@ export const dbService = {
               username: p.username || "",
               avatar: p.avatar_url || "/images/avatar_marcus_1779191788520.png",
               bio: p.bio || "",
-              gmail: p.gmail || "",
+              gmail: "",
             });
           });
         }
@@ -819,215 +864,87 @@ export const dbService = {
   },
 
   async updatePost(postId: string, caption: string): Promise<boolean> {
-    const { error } = await supabase
+    const { data, error } = await supabase
       .from("posts")
       .update({ caption })
-      .eq("id", postId);
-    return !error;
+      .eq("id", postId).select("id");
+    return !error && !!data?.length;
   },
 
   async deletePost(postId: string): Promise<boolean> {
-    const { error } = await supabase
+    const { data, error } = await supabase
       .from("posts")
       .delete()
-      .eq("id", postId);
+      .eq("id", postId).select("id");
     if (error) {
       console.error("Supabase deletePost error:", error);
       return false;
     }
-    return true;
+    return !!data?.length;
   },
 
   // =================== STORIES ===================
 
-  async getStories(): Promise<RealStory[]> {
-    let dbStories: any[] = [];
-    try {
-      const { data, error } = await supabase
-        .from("stories")
-        .select("*")
-        .gt("expiresAt", new Date().toISOString())
-        .order("createdAt", { ascending: false });
+  async getStories(userId?: string): Promise<RealStory[]> {
+    let query = supabase.from("stories").select("id, mediaUrl, userId, expiresAt, createdAt")
+      .gt("expiresAt", new Date().toISOString()).order("createdAt", { ascending: !!userId }).limit(50);
+    if (userId) query = query.eq("userId", userId);
+    const { data, error } = await query;
+    if (error) throw error;
+    return Promise.all((data ?? []).map(async story => {
+      const profile = await getProfile(story.userId);
+      return {
+        ...story,
+        userName: profile.name,
+        userUsername: profile.username,
+        userAvatar: profile.avatar,
+      };
+    }));
+  },
 
-      if (data && !error) {
-        dbStories = data;
-      }
-    } catch (e) {
-      console.warn("Supabase getStories failed, using localStorage cache fallback:", e);
-    }
+  async getStoryMedia(story: RealStory): Promise<string> {
+    if (Date.parse(story.expiresAt) <= Date.now()) throw new Error("This story has expired.");
+    // Legacy records may still reference public media URLs.
+    if (/^https:\/\//i.test(story.mediaUrl)) return story.mediaUrl;
+    const { data: { session } } = await supabase.auth.getSession();
+    if (!session) throw new Error("Sign in to view stories.");
+    const response = await fetch(getApiUrl("/api/stories/media/"), {
+      method: "POST",
+      headers: { "Content-Type": "application/json", Authorization: `Bearer ${session.access_token}` },
+      body: JSON.stringify({ id: story.id }),
+    });
+    const result = await response.json();
+    if (!response.ok || typeof result.url !== "string") throw new Error(result.error || "Could not load story.");
+    return result.url;
+  },
 
-    // Pre-batch missing profiles to optimize DB requests
-    const userIds = Array.from(new Set(dbStories.map((s: any) => s.userId)));
-    const missingIds = userIds.filter((id) => !profileCache.has(id));
-    if (missingIds.length > 0) {
-      try {
-        const { data: dbProfiles } = await supabase
-          .from("profiles")
-          .select("*")
-          .in("id", missingIds);
-        if (dbProfiles) {
-          dbProfiles.forEach((p: any) => {
-            profileCache.set(p.id, {
-              name: p.full_name || p.username || "Unknown User",
-              username: p.username || "",
-              avatar: p.avatar_url || "/images/avatar_marcus_1779191788520.png",
-              bio: p.bio || "",
-              gmail: p.gmail || "",
-            });
-          });
-        }
-      } catch (e) {
-        console.warn("Batch profile prefetch error:", e);
-      }
-    }
-
-    const mappedDbStories = await Promise.all(
-      dbStories.map(async (s: any) => {
-        const profile = await getProfile(s.userId);
-        return {
-          id: s.id,
-          mediaUrl: s.mediaUrl,
-          userId: s.userId,
-          userName: profile.name,
-          userUsername: profile.username,
-          userAvatar: profile.avatar,
-          expiresAt: s.expiresAt,
-          createdAt: s.createdAt,
-        };
-      })
-    );
-
-    // Merge database stories with local stories, ensuring no duplicates by ID
-    const localStories = getLocalStories();
-    const allStories = [...localStories];
-    const seenIds = new Set(allStories.map((s) => s.id));
-    
-    for (const s of mappedDbStories) {
-      if (!seenIds.has(s.id)) {
-        allStories.push(s);
-        seenIds.add(s.id);
-      }
-    }
-
-    // Filter out expired stories (older than 24 hours) from display
-    const nowTime = new Date().getTime();
-    const activeStories = allStories.filter((s) => new Date(s.expiresAt).getTime() > nowTime);
-
-    // Sort by createdAt descending
-    return activeStories.sort((a, b) => new Date(b.createdAt).getTime() - new Date(a.createdAt).getTime());
+  async addStory(mediaUrl: string): Promise<boolean> {
+    const userId = await getSignedInUserId();
+    if (!userId) return false;
+    const { error } = await supabase.from("stories").insert({
+      id: generateUUID(), mediaUrl, userId, expiresAt: new Date(Date.now() + 86_400_000).toISOString(),
+    });
+    return !error;
   },
 
   async getStoriesByUserId(userId: string): Promise<RealStory[]> {
-    let dbStories: any[] = [];
-    try {
-      const { data, error } = await supabase
-        .from("stories")
-        .select("*")
-        .eq("userId", userId)
-        .gt("expiresAt", new Date().toISOString())
-        .order("createdAt", { ascending: true });
-
-      if (data && !error) {
-        dbStories = data;
-      }
-    } catch (e) {
-      console.warn("Supabase getStoriesByUserId failed, using fallback:", e);
-    }
-
-    const profile = await getProfile(userId);
-    const mapped = dbStories.map((s: any) => ({
-      id: s.id,
-      mediaUrl: s.mediaUrl,
-      userId: s.userId,
-      userName: profile.name,
-      userUsername: profile.username,
-      userAvatar: profile.avatar,
-      expiresAt: s.expiresAt,
-      createdAt: s.createdAt,
-    }));
-
-    const localStories = getLocalStories().filter((s) => s.userId === userId);
-    const allStories = [...localStories];
-    const seenIds = new Set(allStories.map((s) => s.id));
-
-    for (const s of mapped) {
-      if (!seenIds.has(s.id)) {
-        allStories.push(s);
-        seenIds.add(s.id);
-      }
-    }
-
-    const nowTime = new Date().getTime();
-    const activeStories = allStories.filter((s) => new Date(s.expiresAt).getTime() > nowTime);
-
-    return activeStories.sort((a, b) => new Date(a.createdAt).getTime() - new Date(b.createdAt).getTime());
-  },
-
-  async addStory(mediaUrl: string): Promise<RealStory | null> {
-    const user = await this.getActiveUser();
-    if (!user) return null;
-
-    const expiresAt = new Date(Date.now() + 86400000).toISOString();
-    const newStoryId = generateUUID();
-
-    const localStory: RealStory = {
-      id: newStoryId,
-      mediaUrl,
-      userId: user.id,
-      userName: user.fullName,
-      userUsername: user.username,
-      userAvatar: user.avatar,
-      expiresAt,
-      createdAt: new Date().toISOString(),
-    };
-
-    // Save to local cache first
-    const currentLocal = getLocalStories();
-    saveLocalStories([localStory, ...currentLocal]);
-
-    // Try to save to database silently in the background
-    try {
-      const { error } = await supabase
-        .from("stories")
-        .insert({ id: newStoryId, mediaUrl, userId: user.id, expiresAt });
-
-      if (error) {
-        console.warn("Supabase addStory warning (using localStorage fallback):", error.message);
-      }
-    } catch (e) {
-      console.warn("Supabase addStory failed silently, using localStorage fallback:", e);
-    }
-
-    return localStory;
+    return this.getStories(userId);
   },
 
   async deleteStory(storyId: string): Promise<boolean> {
-    // 1. Delete from local cache
-    const currentLocal = getLocalStories();
-    saveLocalStories(currentLocal.filter((s) => s.id !== storyId));
-
-    // 2. Delete from Supabase
-    try {
-      const { error } = await supabase
-        .from("stories")
-        .delete()
-        .eq("id", storyId);
-      if (error) {
-        console.error("Supabase deleteStory error:", error);
-      }
-    } catch (e) {
-      console.error("Supabase deleteStory exception:", e);
-    }
-    return true;
+    const userId = await getSignedInUserId();
+    if (!userId) return false;
+    const { data, error } = await supabase.from("stories").delete().eq("id", storyId).eq("userId", userId).select("id");
+    return !error && !!data?.length;
   },
 
   // =================== REELS ===================
 
-  async getReels(): Promise<RealReel[]> {
+  async getReels(offset = 0): Promise<RealReel[]> {
     const { data, error } = await supabase
       .from("reels")
       .select("*")
-      .order("createdAt", { ascending: false });
+      .order("createdAt", { ascending: false }).order("id", { ascending: false }).range(offset, offset + 11);
 
     if (error || !data) return [];
 
@@ -1038,7 +955,7 @@ export const dbService = {
       try {
         const { data: dbProfiles } = await supabase
           .from("profiles")
-          .select("*")
+          .select("id, full_name, username, avatar_url, bio")
           .in("id", missingIds);
         if (dbProfiles) {
           dbProfiles.forEach((p: any) => {
@@ -1047,7 +964,7 @@ export const dbService = {
               username: p.username || "",
               avatar: p.avatar_url || "/images/avatar_marcus_1779191788520.png",
               bio: p.bio || "",
-              gmail: p.gmail || "",
+              gmail: "",
             });
           });
         }
@@ -1130,17 +1047,17 @@ export const dbService = {
     const user = await this.getActiveUser();
     if (!user) return false;
 
-    const { error } = await supabase
+    const { data, error } = await supabase
       .from("reels")
       .delete()
       .eq("id", reelId)
-      .eq("userId", user.id);
+      .eq("userId", user.id).select("id");
 
     if (error) {
       console.error("Supabase deleteReel error:", error);
       return false;
     }
-    return true;
+    return !!data?.length;
   },
 
   // =================== FOLLOW REQUEST SYSTEM ===================
@@ -1237,91 +1154,66 @@ export const dbService = {
 
   // =================== CHAT & MESSAGES ===================
 
-  async getChats(): Promise<RealChat[]> {
+  async getChats(openPartner?: string): Promise<RealChat[]> {
     const user = await this.getActiveUser();
-    if (!user) return [];
-
-    const connectedIds = await this.getConnectedUserIds(user.id);
-    if (connectedIds.length === 0) return [];
-
-    let dbProfiles: any[] = [];
-    try {
-      const { data } = await supabase
-        .from("profiles")
-        .select("*")
-        .in("id", connectedIds);
-      if (data) dbProfiles = data;
-    } catch (e) {
-      console.warn("Supabase fetch profiles for chats failed:", e);
-    }
-
-    const profiles = connectedIds.map(id => {
-      const dbProf = dbProfiles.find(p => p.id === id);
-      if (dbProf) return dbProf;
-      const demo = DEMO_PROFILES.find(p => p.id === id);
-      if (demo) {
-        return {
-          id: demo.id,
-          full_name: demo.full_name,
-          username: demo.username,
-          avatar_url: demo.avatar_url
-        };
-      }
+    if (!user || user.id !== await getSignedInUserId()) return [];
+    const { data, error } = await supabase.rpc("loop_chat_list", { open_partner: openPartner ?? null });
+    if (error) throw error;
+    const mapMessage = (message: ChatMessageRow, partner: { name: string; avatar: string }): RealMessage => ({
+      id: message.id,
+      senderId: message.senderId,
+      senderName: message.senderId === user.id ? user.fullName : partner.name,
+      senderAvatar: message.senderId === user.id ? user.avatar : partner.avatar,
+      text: message.content,
+      createdAt: message.createdAt,
+      isRead: message.isRead ?? false,
+      status: message.isRead ? "read" : message.status || "sent",
+    });
+    return (data as ChatListRow[]).map(row => {
+      const partner = { name: row.name || row.username || "User", avatar: row.avatar || "/images/avatar_marcus_1779191788520.png" };
       return {
-        id,
-        full_name: "User " + id.substring(0, 4),
-        username: "user_" + id.substring(0, 4),
-        avatar_url: "/images/avatar_marcus_1779191788520.png"
+        ...partner,
+        id: row.partner_id,
+        username: row.username || "",
+        connected: row.connected,
+        messages: row.messages.map(message => mapMessage(message, partner)),
+        unreadCount: Number(row.unread),
+        lastMessageTime: row.latest_at || "",
       };
     });
+  },
 
-    const chats: RealChat[] = await Promise.all(
-      profiles.map(async (profile: any) => {
-        const { data } = await supabase.from("messages")
-          .select("id, senderId, content, createdAt, isRead, status")
-          .or(`and(senderId.eq.${user.id},receiverId.eq.${profile.id}),and(senderId.eq.${profile.id},receiverId.eq.${user.id})`)
-          .order("createdAt");
+  async getOlderMessages(chat: RealChat, cursor: RealMessage): Promise<RealMessage[]> {
+    const user = await this.getActiveUser();
+    if (!user || user.id !== await getSignedInUserId()) return [];
+    const { data, error } = await supabase.rpc("loop_conversation_page", {
+      partner_id: chat.id, before_time: cursor.createdAt, before_id: cursor.id,
+    });
+    if (error) throw error;
+    const mapMessage = (message: ChatMessageRow, partner: { name: string; avatar: string }): RealMessage => ({
+      id: message.id,
+      senderId: message.senderId,
+      senderName: message.senderId === user.id ? user.fullName : partner.name,
+      senderAvatar: message.senderId === user.id ? user.avatar : partner.avatar,
+      text: message.content,
+      createdAt: message.createdAt,
+      isRead: message.isRead ?? false,
+      status: message.isRead ? "read" : message.status || "sent",
+    });
+    return (data as ChatMessageRow[]).reverse().map(message => mapMessage(message, chat));
+  },
 
-        const msgList: RealMessage[] = (data ?? []).map(message => ({
-          id: message.id,
-          senderId: message.senderId,
-          senderName: message.senderId === user.id ? user.fullName : (profile.full_name || profile.username),
-          senderAvatar: message.senderId === user.id ? user.avatar : (profile.avatar_url || "/images/avatar_marcus_1779191788520.png"),
-          text: message.content,
-          createdAt: message.createdAt,
-          isRead: message.isRead ?? false,
-          status: message.isRead ? "read" : (message.status || "sent"),
-        }));
-
-        const unread = msgList.filter(
-          (m) => m.senderId !== user.id && !m.isRead
-        ).length;
-
-        const lastMsg = msgList[msgList.length - 1];
-
-        return {
-          id: profile.id,
-          name: profile.full_name || profile.username || "User",
-          username: profile.username || "",
-          avatar: profile.avatar_url || "/images/avatar_marcus_1779191788520.png",
-          messages: msgList,
-          unreadCount: unread,
-          lastMessageTime: lastMsg?.createdAt || "",
-        };
-      })
-    );
-
-    chats.sort(
-      (a, b) =>
-        new Date(b.lastMessageTime || 0).getTime() -
-        new Date(a.lastMessageTime || 0).getTime()
-    );
-
-    return chats;
+  async markVisibleMessages(messages: RealMessage[]): Promise<void> {
+    const ids = messages.filter(message => !message.isRead).map(message => message.id).filter(isValidUUID);
+    for (let start = 0; start < ids.length; start += 50) {
+      const { error } = await supabase.rpc("loop_read_visible_messages", { message_ids: ids.slice(start, start + 50) });
+      if (error) throw error;
+    }
   },
 
   async getMessageRequests(): Promise<RealChat[]> {
     return (await this.getIncomingRequests()).map(request => ({
+      connected: false,
       id: request.senderId,
       name: request.senderName,
       username: request.senderUsername,
@@ -1363,14 +1255,6 @@ export const dbService = {
     }
   },
 
-  async markMessagesAsRead(chatUserId: string): Promise<void> {
-    if (!isValidUUID(chatUserId)) return;
-    await supabase.rpc("loop_message_receipt", {
-      receipt_status: "read",
-      chat_user_id: chatUserId,
-    });
-  },
-
   async markMessageDelivered(messageId: string): Promise<void> {
     if (!isValidUUID(messageId)) return;
     await supabase.rpc("loop_message_receipt", {
@@ -1408,48 +1292,10 @@ export const dbService = {
       createdAt: r.createdAt || new Date().toISOString()
     }));
 
-    const getSimulated = (): RealNotification[] => [
-      {
-        id: "sim-1",
-        receiverId: user.id,
-        senderId: "sim-user-1",
-        senderName: "Luna Dream",
-        senderUsername: "luna_dream",
-        senderAvatar: "/images/avatar_elena_1779191722727.png",
-        type: "like_post",
-        content: "your Cyberpunk visual art post",
-        isRead: false,
-        createdAt: new Date(Date.now() - 5 * 60 * 1000).toISOString()
-      },
-      {
-        id: "sim-2",
-        receiverId: user.id,
-        senderId: "sim-user-2",
-        senderName: "Elena Rostova",
-        senderUsername: "elena_rostova",
-        senderAvatar: "/images/avatar_elena_1779191722727.png",
-        type: "comment_post",
-        content: "Wow, this looks absolutely breathtaking! 😍",
-        isRead: false,
-        createdAt: new Date(Date.now() - 35 * 60 * 1000).toISOString()
-      },
-      {
-        id: "sim-3",
-        receiverId: user.id,
-        senderId: "sim-user-3",
-        senderName: "Marcus Vance",
-        senderUsername: "marcus_v",
-        senderAvatar: "/images/avatar_marcus_1779191788520.png",
-        type: "like_reel",
-        content: "your tech loop video reel",
-        isRead: true,
-        createdAt: new Date(Date.now() - 2 * 60 * 60 * 1000).toISOString()
-      }
-    ];
 
     // Check if the table was previously identified as missing to avoid console log spam
     if ((globalThis as any)._isNotificationsTableMissing) {
-      return [...requestNotifications, ...getSimulated()];
+      return requestNotifications;
     }
 
     try {
@@ -1469,7 +1315,7 @@ export const dbService = {
         try {
           const { data: dbProfiles } = await supabase
             .from("profiles")
-            .select("*")
+            .select("id, full_name, username, avatar_url, bio")
             .in("id", missingIds);
           if (dbProfiles) {
             dbProfiles.forEach((p: any) => {
@@ -1478,7 +1324,7 @@ export const dbService = {
                 username: p.username || "",
                 avatar: p.avatar_url || "/images/avatar_marcus_1779191788520.png",
                 bio: p.bio || "",
-                gmail: p.gmail || "",
+                gmail: "",
               });
             });
           }
@@ -1518,39 +1364,13 @@ export const dbService = {
           "[Loop Info] The 'notifications' table does not exist in your Supabase database. " +
           "To enable database-backed notifications, copy the SQL script from " +
           "'loop/supabase_schema_update.md' (Part 2) and run it in your Supabase SQL Editor. " +
-          "Falling back to live follow requests + simulated notifications (queries disabled to prevent console spam)."
+          "Falling back to live follow requests (queries disabled to prevent console spam)."
         );
       } else {
-        console.warn("Notifications table query failed, using live follow requests + simulated notifications:", err);
+        console.warn("Notifications table query failed, using live follow requests:", err);
       }
 
-      return [...requestNotifications, ...getSimulated()];
-    }
-  },
-
-  async createNotification(
-    receiverId: string,
-    type: "like_post" | "like_reel" | "comment_post",
-    relatedId?: string,
-    content?: string
-  ): Promise<boolean> {
-    if ((globalThis as any)._isNotificationsTableMissing) return false;
-    const user = await this.getActiveUser();
-    if (!user || user.id === receiverId) return false;
-
-    try {
-      const { error } = await supabase.from("notifications").insert({
-        receiver_id: receiverId,
-        sender_id: user.id,
-        type,
-        related_id: relatedId,
-        content,
-        is_read: false
-      });
-      return !error;
-    } catch (err) {
-      console.warn("Could not save database notification (table may not exist yet):", err);
-      return false;
+      return requestNotifications;
     }
   },
 

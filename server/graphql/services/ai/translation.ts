@@ -1,10 +1,8 @@
+import { GraphQLError } from "graphql";
 /**
  * AI Auto Translation Service
  * Model: facebook/mbart-large-50-many-to-many-mmt via Hugging Face Inference API
  */
-
-import dotenv from 'dotenv';
-dotenv.config();
 
 const HF_API_KEY = process.env.HF_API_KEY;
 const MODEL_URL = 'https://api-inference.huggingface.co/models/facebook/mbart-large-50-many-to-many-mmt';
@@ -21,14 +19,12 @@ export interface TranslationResult {
  * @param targetLanguage Target language code (e.g. "en_XX", "es_XX", "fr_XX", "de_DE")
  */
 export async function translateText(text: string, targetLanguage: string = "en_XX"): Promise<TranslationResult> {
-  if (!HF_API_KEY) {
-    console.warn("HF_API_KEY is not defined. Returning source text.");
-    return { translatedText: text, sourceLanguage: 'auto', targetLanguage };
-  }
+  if (!HF_API_KEY) throw new GraphQLError("AI is temporarily unavailable", { extensions: { code: "SERVICE_UNAVAILABLE" } });
 
   try {
     const response = await fetch(MODEL_URL, {
       headers: { Authorization: `Bearer ${HF_API_KEY}`, 'Content-Type': 'application/json' },
+      signal: AbortSignal.timeout(8000),
       method: 'POST',
       body: JSON.stringify({
         inputs: text,
@@ -53,8 +49,7 @@ export async function translateText(text: string, targetLanguage: string = "en_X
     }
 
     throw new Error("Invalid response format from translation model");
-  } catch (error) {
-    console.error('Error in translateText:', error);
-    return { translatedText: text, sourceLanguage: 'auto', targetLanguage };
+  } catch {
+    throw new GraphQLError("AI is temporarily unavailable", { extensions: { code: "SERVICE_UNAVAILABLE" } });
   }
 }

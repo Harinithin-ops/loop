@@ -10,8 +10,14 @@ export async function sendMessagePush(receiverId: string) {
 
   const supabase = createClient(url, key, { auth: { persistSession: false, autoRefreshToken: false } });
   const { data: subscriptions, error } = await supabase.from("push_subscriptions")
-    .select("id, endpoint, p256dh, auth").eq("user_id", receiverId).eq("verified", true);
+    .select("id, endpoint, p256dh, auth").eq("user_id", receiverId).eq("verified", true).order("created_at", { ascending: false }).limit(5);
   if (error) throw error;
+
+  if (!subscriptions.length) return;
+  const { data: allowed, error: limitError } = await supabase.rpc("loop_take_push_delivery_slot", {
+    recipient: receiverId,
+  });
+  if (limitError || !allowed) return;
 
   const payload = JSON.stringify({ title: "Loop", body: "You have a new message", url: "/messages" });
   await Promise.allSettled(subscriptions.map(async (subscription) => {

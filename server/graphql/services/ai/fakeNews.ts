@@ -1,10 +1,8 @@
+import { GraphQLError } from "graphql";
 /**
  * AI Fake News Detection Service
  * Model: hamzab/roberta-fake-news-classification via Hugging Face Inference API
  */
-
-import dotenv from 'dotenv';
-dotenv.config();
 
 const HF_API_KEY = process.env.HF_API_KEY;
 const MODEL_URL = 'https://api-inference.huggingface.co/models/hamzab/roberta-fake-news-classification';
@@ -20,14 +18,12 @@ export interface FakeNewsResult {
  * @param content Text or article snippet to analyze
  */
 export async function detectFakeNews(content: string): Promise<FakeNewsResult> {
-  if (!HF_API_KEY) {
-    console.warn("HF_API_KEY is not defined. Skipping Fake News classification.");
-    return { isFake: false, score: 0, label: 'REAL' };
-  }
+  if (!HF_API_KEY) throw new GraphQLError("AI is temporarily unavailable", { extensions: { code: "SERVICE_UNAVAILABLE" } });
 
   try {
     const response = await fetch(MODEL_URL, {
       headers: { Authorization: `Bearer ${HF_API_KEY}`, 'Content-Type': 'application/json' },
+      signal: AbortSignal.timeout(8000),
       method: 'POST',
       body: JSON.stringify({ inputs: content }),
     });
@@ -63,9 +59,8 @@ export async function detectFakeNews(content: string): Promise<FakeNewsResult> {
       };
     }
 
-    return { isFake: false, score: 0, label: 'REAL' };
-  } catch (error) {
-    console.error('Error in detectFakeNews:', error);
-    return { isFake: false, score: 0, label: 'REAL' };
+    throw new GraphQLError("AI is temporarily unavailable", { extensions: { code: "SERVICE_UNAVAILABLE" } });
+  } catch {
+    throw new GraphQLError("AI is temporarily unavailable", { extensions: { code: "SERVICE_UNAVAILABLE" } });
   }
 }

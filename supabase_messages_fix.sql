@@ -267,43 +267,10 @@ LANGUAGE sql STABLE SECURITY DEFINER SET search_path = '' AS $function$
   WHERE status = 'accepted' AND profile_id IN ("senderId", "receiverId");
 $function$;
 
-CREATE OR REPLACE FUNCTION public.loop_register_push_subscription(
-  subscription_endpoint text, subscription_p256dh text, subscription_auth text
-) RETURNS void LANGUAGE plpgsql SECURITY DEFINER SET search_path = '' AS $function$
-DECLARE
-  actor uuid := auth.uid();
-BEGIN
-  IF actor IS NULL THEN RAISE insufficient_privilege; END IF;
-  IF subscription_endpoint IS NULL OR length(subscription_endpoint) > 2048
-    OR subscription_endpoint !~ '^https://(fcm\.googleapis\.com|updates\.push\.services\.mozilla\.com|([a-z0-9-]+\.)?web\.push\.apple\.com|[a-z0-9-]+\.notify\.windows\.com)/[^[:space:]]+$'
-    OR subscription_p256dh IS NULL OR subscription_p256dh !~ '^[A-Za-z0-9_-]{87}=?$'
-    OR subscription_auth IS NULL OR subscription_auth !~ '^[A-Za-z0-9_-]{22}(==)?$'
-  THEN RAISE invalid_parameter_value; END IF;
-
-  PERFORM pg_advisory_xact_lock(hashtextextended('loop-push:' || subscription_endpoint, 0));
-  IF EXISTS (
-    SELECT 1 FROM public.push_subscriptions WHERE endpoint = subscription_endpoint AND verified AND user_id <> actor
-  ) THEN RAISE insufficient_privilege; END IF;
-
-  UPDATE public.push_subscriptions SET p256dh = subscription_p256dh, auth = subscription_auth,
-    user_id = actor, verified = true
-    WHERE id = (
-      SELECT id FROM public.push_subscriptions WHERE endpoint = subscription_endpoint
-      ORDER BY verified DESC, id LIMIT 1
-    );
-  IF NOT FOUND THEN
-    INSERT INTO public.push_subscriptions (user_id, endpoint, p256dh, auth, verified)
-      VALUES (actor, subscription_endpoint, subscription_p256dh, subscription_auth, true);
-  END IF;
-END
-$function$;
-
 REVOKE ALL ON FUNCTION public.loop_message_receipt(text, uuid, uuid),
-  public.loop_change_follow_request(text, uuid, uuid), public.loop_follow_counts(uuid),
-  public.loop_register_push_subscription(text, text, text) FROM PUBLIC, anon, authenticated;
+  public.loop_change_follow_request(text, uuid, uuid), public.loop_follow_counts(uuid) FROM PUBLIC, anon, authenticated;
 GRANT EXECUTE ON FUNCTION public.loop_message_receipt(text, uuid, uuid),
-  public.loop_change_follow_request(text, uuid, uuid), public.loop_follow_counts(uuid),
-  public.loop_register_push_subscription(text, text, text) TO authenticated;
+  public.loop_change_follow_request(text, uuid, uuid), public.loop_follow_counts(uuid) TO authenticated;
 GRANT EXECUTE ON FUNCTION public.loop_follow_counts(uuid) TO anon;
 
 -- Postgres Changes can publish DELETE identifiers without a participant check.
