@@ -45,7 +45,7 @@ export default function Messages() {
   const [pushPermission, setPushPermission] = useState<"default" | "granted" | "denied" | "unsupported">("unsupported");
   const [pushBannerDismissed, setPushBannerDismissed] = useState(false);
   const [translatedMsgIds, setTranslatedMsgIds] = useState<Record<string, string>>({});
-  const [realtimeStatus, setRealtimeStatus] = useState<"connecting" | "connected" | "error">("connecting");
+  const [realtimeStatus, setRealtimeStatus] = useState<"connecting" | "connected" | "polling" | "error">("connecting");
 
   const messagesEndRef = useRef<HTMLDivElement>(null);
   const selectedChatIdRef = useRef<string | null>(null);
@@ -111,6 +111,12 @@ export default function Messages() {
       if (channel) await supabase.removeChannel(channel);
       const user = session?.user;
       if (!user || !isMounted) return;
+      const { data: realtimeEnabled } = await supabase.rpc("loop_private_events_enabled");
+      if (!isMounted) return;
+      if (!realtimeEnabled) {
+        setRealtimeStatus("polling");
+        return;
+      }
       channel = supabase.channel(`loop-private:messages:${user.id}`, { config: { private: true } });
       channel
         .on("broadcast", { event: "changed" }, () => {
@@ -395,7 +401,7 @@ export default function Messages() {
             <div className="flex items-center gap-1.5">
               <div className={`w-2 h-2 rounded-full ${realtimeStatus === "connected" ? "bg-green-400" : realtimeStatus === "error" ? "bg-red-400" : "bg-yellow-400 animate-pulse"}`} />
               <span className="text-[9px] text-white/30 uppercase tracking-widest">
-                {realtimeStatus === "connected" ? "Live" : realtimeStatus === "error" ? "Offline" : "Connecting"}
+                {realtimeStatus === "connected" ? "Live" : realtimeStatus === "error" ? "Offline" : realtimeStatus === "polling" ? "Auto-refresh" : "Connecting"}
               </span>
             </div>
           </div>

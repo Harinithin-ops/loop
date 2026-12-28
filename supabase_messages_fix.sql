@@ -121,12 +121,12 @@ DECLARE
   columns text;
 BEGIN
   FOREACH relation IN ARRAY ARRAY['messages', 'follow_requests', 'push_subscriptions'] LOOP
-    EXECUTE format('REVOKE ALL ON public.%I FROM PUBLIC, anon, authenticated', relation);
+    EXECUTE format('REVOKE ALL ON public.%I FROM PUBLIC, anon, authenticated, service_role', relation);
     SELECT string_agg(quote_ident(column_name), ', ')
       FROM information_schema.columns
       WHERE table_schema = 'public' AND table_name = relation
       INTO columns;
-    EXECUTE format('REVOKE ALL (%s) ON public.%I FROM PUBLIC, anon, authenticated', columns, relation);
+    EXECUTE format('REVOKE ALL (%s) ON public.%I FROM PUBLIC, anon, authenticated, service_role', columns, relation);
     FOR policy IN SELECT tablename, policyname FROM pg_policies
       WHERE schemaname = 'public' AND tablename = relation
     LOOP
@@ -136,6 +136,7 @@ BEGIN
 END
 $policies$;
 
+-- The updated API uses caller tokens. Retire the old service-role routes at cutover.
 GRANT SELECT ON public.messages, public.follow_requests TO authenticated;
 GRANT INSERT ("senderId", "receiverId", content) ON public.messages TO authenticated;
 GRANT SELECT, DELETE ON public.push_subscriptions TO service_role;
@@ -354,8 +355,13 @@ BEGIN
     END LOOP;
   END IF;
 
-  IF to_regclass('realtime.messages') IS NOT NULL
-    AND to_regprocedure('realtime.send(jsonb,text,text,boolean)') IS NOT NULL
+  -- Hosted projects may reserve ownership of realtime.messages for a managed role.
+  -- Keep private Postgres Changes disabled when we cannot install topic policies.
+  IF to_regprocedure('realtime.send(jsonb,text,text,boolean)') IS NOT NULL
+    AND EXISTS (
+      SELECT FROM pg_class WHERE oid = to_regclass('realtime.messages')
+        AND pg_has_role(current_user, relowner, 'USAGE')
+    )
   THEN
     ALTER TABLE realtime.messages ENABLE ROW LEVEL SECURITY;
     DROP POLICY IF EXISTS loop_private_event_guard ON realtime.messages;
@@ -387,6 +393,20 @@ BEGIN
   END IF;
 END
 $realtime$;
+
+CREATE OR REPLACE FUNCTION public.loop_private_events_enabled()
+RETURNS boolean LANGUAGE sql STABLE SET search_path = '' AS $function$
+  SELECT EXISTS (
+    SELECT FROM pg_trigger
+    WHERE tgrelid = 'public.messages'::regclass AND tgname = 'loop_message_changes'
+      AND tgenabled IN ('O', 'A')
+  ) AND EXISTS (
+    SELECT FROM pg_policies WHERE schemaname = 'realtime' AND tablename = 'messages'
+      AND policyname = 'loop_private_event_guard'
+  );
+$function$;
+REVOKE ALL ON FUNCTION public.loop_private_events_enabled() FROM PUBLIC, anon, authenticated;
+GRANT EXECUTE ON FUNCTION public.loop_private_events_enabled() TO authenticated;
 
 NOTIFY pgrst, 'reload schema';
 COMMIT;

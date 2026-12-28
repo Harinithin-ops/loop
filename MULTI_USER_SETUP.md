@@ -6,4 +6,6 @@
 4. If using the separate GraphQL server, set its Supabase URL and publishable key using `SUPABASE_URL` and `SUPABASE_ANON_KEY`. Pass the signed-in user's Supabase bearer token in the HTTP Authorization header or the WebSocket connection parameters.
 5. If using Web Push, keep `SUPABASE_SERVICE_ROLE_KEY` and the VAPID private key on the Next.js server. Existing browser subscriptions must be registered again. Message notifications use a generic preview.
 
+Projects whose managed Realtime tables cannot be configured use authenticated polling for private messages and follow requests.
+
 For local web development, run `npm run dev:web` from the repository root after installing dependencies. The web app runs on port 3005. For an end-to-end test, use two Supabase accounts to send and accept a request, exchange messages, and check read receipts. Sign in with a third account to verify it can only read its own requests and conversations.

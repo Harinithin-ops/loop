@@ -238,39 +238,45 @@ export default function Navbar({ children }: { children: React.ReactNode }) {
     if (!user?.id) return;
     const userId = user.id;
     let active = true;
-    const channel = supabase.channel(`loop-private:nav:${userId}`, { config: { private: true } })
-      .on("broadcast", { event: "received" }, async ({ payload }) => {
-        if (!active || typeof payload?.id !== "string") return;
-        const { data: message } = await supabase.from("messages").select("id, senderId, content")
-          .eq("id", payload.id).eq("receiverId", userId).maybeSingle();
-        if (!active || !message) return;
-        void dbService.markMessageDelivered(message.id);
+    let channel: ReturnType<typeof supabase.channel> | undefined;
+    const subscribe = async () => {
+      const { data: realtimeEnabled } = await supabase.rpc("loop_private_events_enabled");
+      if (!active || !realtimeEnabled) return;
+      channel = supabase.channel(`loop-private:nav:${userId}`, { config: { private: true } })
+        .on("broadcast", { event: "received" }, async ({ payload }) => {
+          if (!active || typeof payload?.id !== "string") return;
+          const { data: message } = await supabase.from("messages").select("id, senderId, content")
+            .eq("id", payload.id).eq("receiverId", userId).maybeSingle();
+          if (!active || !message) return;
+          void dbService.markMessageDelivered(message.id);
 
-        const { data: sender } = await supabase.from("profiles").select("full_name, username, avatar_url")
-          .eq("id", message.senderId).maybeSingle();
-        const { data: { session } } = await supabase.auth.getSession();
-        if (!active || session?.user.id !== userId) return;
+          const { data: sender } = await supabase.from("profiles").select("full_name, username, avatar_url")
+            .eq("id", message.senderId).maybeSingle();
+          const { data: { session } } = await supabase.auth.getSession();
+          if (!active || session?.user.id !== userId) return;
 
-        window.dispatchEvent(new CustomEvent("loop_new_message", { detail: {
-          senderId: message.senderId,
-          senderName: sender?.full_name || sender?.username,
-          senderUsername: sender?.username,
-          senderAvatar: sender?.avatar_url,
-          text: message.content,
-          chatId: message.senderId,
-        } }));
-      })
-      .on("broadcast", { event: "changed" }, async () => {
-        const [count, data] = await Promise.all([dbService.getTotalUnreadCount(), dbService.getNotifications()]);
-        if (!active) return;
-        setUnreadCount(count);
-        setNotifications(data);
-        window.dispatchEvent(new Event("loop_follow_sync"));
-      })
-      .subscribe();
+          window.dispatchEvent(new CustomEvent("loop_new_message", { detail: {
+            senderId: message.senderId,
+            senderName: sender?.full_name || sender?.username,
+            senderUsername: sender?.username,
+            senderAvatar: sender?.avatar_url,
+            text: message.content,
+            chatId: message.senderId,
+          } }));
+        })
+        .on("broadcast", { event: "changed" }, async () => {
+          const [count, data] = await Promise.all([dbService.getTotalUnreadCount(), dbService.getNotifications()]);
+          if (!active) return;
+          setUnreadCount(count);
+          setNotifications(data);
+          window.dispatchEvent(new Event("loop_follow_sync"));
+        })
+        .subscribe();
+    };
+    void subscribe();
     return () => {
       active = false;
-      void supabase.removeChannel(channel);
+      if (channel) void supabase.removeChannel(channel);
     };
   }, [user?.id]);
 
