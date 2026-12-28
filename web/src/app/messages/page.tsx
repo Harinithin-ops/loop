@@ -51,37 +51,43 @@ export default function Messages() {
   const selectedChatIdRef = useRef<string | null>(null);
   const currentUserRef = useRef<RealUser | null>(null);
   const hasInitiallySelectedRef = useRef(false);
-  const previousChatsRef = useRef<RealChat[]>([]);
   const inputRef = useRef<HTMLInputElement>(null);
 
   // Keep refs in sync
   useEffect(() => { selectedChatIdRef.current = selectedChatId; }, [selectedChatId]);
   useEffect(() => { currentUserRef.current = currentUser; }, [currentUser]);
-  useEffect(() => { previousChatsRef.current = chats; }, [chats]);
 
   // ── Load all chats from DB ──────────────────────────────────────────────────
   const loadChats = useCallback(async () => {
     try {
-      const user = await dbService.getActiveUser();
+      const { data: { session } } = await supabase.auth.getSession();
+      const user = session ? await dbService.getActiveUser() : null;
+      if (!session || user?.id !== session.user.id) {
+        setCurrentUser(null);
+        setChats([]);
+        setIncomingRequests([]);
+        setSelectedChatId(null);
+        return;
+      }
       setCurrentUser(user);
-      if (user) {
-        const [activeChats, requests] = await Promise.all([
-          dbService.getChats(),
-          dbService.getIncomingRequests(),
-        ]);
-        setChats(activeChats);
-        setIncomingRequests(requests);
+      const [activeChats, requests] = await Promise.all([
+        dbService.getChats(),
+        dbService.getIncomingRequests(),
+      ]);
+      const { data: auth } = await supabase.auth.getSession();
+      if (auth.session?.user.id !== user.id) return;
+      setChats(activeChats);
+      setIncomingRequests(requests);
 
-        if (
-          activeChats.length > 0 &&
-          !selectedChatIdRef.current &&
-          !hasInitiallySelectedRef.current &&
-          typeof window !== "undefined" &&
-          window.innerWidth >= 1024
-        ) {
-          hasInitiallySelectedRef.current = true;
-          setSelectedChatId(activeChats[0].id);
-        }
+      if (
+        activeChats.length > 0 &&
+        !selectedChatIdRef.current &&
+        !hasInitiallySelectedRef.current &&
+        typeof window !== "undefined" &&
+        window.innerWidth >= 1024
+      ) {
+        hasInitiallySelectedRef.current = true;
+        setSelectedChatId(activeChats[0].id);
       }
     } catch (err) {
       console.error("[Messages] Failed to load chats:", err);
@@ -100,138 +106,16 @@ export default function Messages() {
     let isMounted = true;
 
     const setupRealtime = async () => {
-      const user = await dbService.getActiveUser();
+      const { data: { session } } = await supabase.auth.getSession();
+      if (!isMounted) return;
+      if (channel) await supabase.removeChannel(channel);
+      const user = session?.user;
       if (!user || !isMounted) return;
-
-      // Remove any existing channels to avoid duplicates
-      try { await supabase.removeAllChannels(); } catch {}
-
-      channel = supabase.channel(`messages_v2_${user.id}`, {
-        config: { broadcast: { self: false }, presence: { key: user.id } }
-      });
-
+      channel = supabase.channel(`loop-private:messages:${user.id}`, { config: { private: true } });
       channel
-        // Listen to NEW messages being inserted
-        .on(
-          "postgres_changes",
-          { event: "INSERT", schema: "public", table: "messages" },
-          async (payload) => {
-            if (!isMounted) return;
-            console.log("[Realtime] New message INSERT:", payload.new?.id);
-            // Reload chats to get the full updated message list
-            await loadChats();
-
-            const me = currentUserRef.current;
-            if (!me) return;
-
-            const msg = payload.new as any;
-            // If I am the receiver — mark delivered + show toast
-            if (msg.receiver_id === me.id) {
-              if (msg.id) {
-                dbService.markMessageDelivered(msg.id).catch(() => {});
-              }
-              const senderChat = previousChatsRef.current.find(c => c.id === msg.sender_id);
-              if (typeof window !== "undefined") {
-                window.dispatchEvent(new CustomEvent("loop_new_message", {
-                  detail: {
-                    senderId: msg.sender_id || "",
-                    senderName: senderChat?.name || "Someone",
-                    senderUsername: senderChat?.username || "",
-                    senderAvatar: senderChat?.avatar || "/images/avatar_marcus_1779191788520.png",
-                    text: msg.content || "Sent you a message",
-                    chatId: msg.sender_id || "",
-                  },
-                }));
-              }
-            }
-          }
-        )
-        // Listen to status UPDATEs (delivered/read transitions)
-        .on(
-          "postgres_changes",
-          { event: "UPDATE", schema: "public", table: "messages" },
-          async (payload) => {
-            if (!isMounted) return;
-            const msg = payload.new as any;
-            const me = currentUserRef.current;
-            // Only reload if this is a message I sent (status changed = delivered/read)
-            if (me && msg.sender_id === me.id) {
-              console.log("[Realtime] Message status UPDATE:", msg.id, "→", msg.status);
-              // Optimistically update just the one message's status in state
-              setChats(prev => prev.map(chat => ({
-                ...chat,
-                messages: chat.messages.map(m =>
-                  m.id === msg.id
-                    ? { ...m, status: (msg.status || m.status) as MessageStatus, isRead: msg.is_read ?? m.isRead }
-                    : m
-                )
-              })));
-            }
-          }
-        )
-        // Listen to follow_requests changes (new chats appearing)
-        .on(
-          "postgres_changes",
-          { event: "*", schema: "public", table: "follow_requests" },
-          () => { if (isMounted) loadChats(); }
-        )
-        // Listen to broadcast messages (instant real-time updates)
-        .on(
-          "broadcast",
-          { event: "new_message" },
-          async (payload) => {
-            if (!isMounted) return;
-            console.log("[Realtime] Broadcast new message:", payload.payload);
-            await loadChats();
-
-            const me = currentUserRef.current;
-            if (!me) return;
-
-            const msg = payload.payload;
-            // If I am the receiver — show message toast
-            if (msg.receiverId === me.id) {
-              const senderChat = previousChatsRef.current.find(c => c.id === msg.senderId);
-              if (typeof window !== "undefined") {
-                window.dispatchEvent(new CustomEvent("loop_new_message", {
-                  detail: {
-                    senderId: msg.senderId || "",
-                    senderName: senderChat?.name || "Someone",
-                    senderUsername: senderChat?.username || "",
-                    senderAvatar: senderChat?.avatar || "/images/avatar_marcus_1779191788520.png",
-                    text: msg.text || "Sent you a message",
-                    chatId: msg.senderId || "",
-                  },
-                }));
-              }
-            }
-          }
-        )
-        // Listen to broadcast read receipts
-        .on(
-          "broadcast",
-          { event: "read_receipt" },
-          (payload) => {
-            if (!isMounted) return;
-            console.log("[Realtime] Broadcast read receipt:", payload.payload);
-            const msg = payload.payload;
-            const me = currentUserRef.current;
-            if (!me) return;
-
-            // Mark all messages I sent to readerId as read in state
-            setChats(prev => prev.map(chat =>
-              chat.id === msg.readerId
-                ? {
-                    ...chat,
-                    messages: chat.messages.map(m =>
-                      m.senderId === me.id
-                        ? { ...m, isRead: true, status: "read" as MessageStatus }
-                        : m
-                    )
-                  }
-                : chat
-            ));
-          }
-        )
+        .on("broadcast", { event: "changed" }, () => {
+          if (isMounted) void loadChats();
+        })
         .subscribe((status) => {
           if (!isMounted) return;
           console.log("[Realtime] Channel status:", status);
@@ -249,20 +133,36 @@ export default function Messages() {
     };
 
     setupRealtime();
+    const { data: { subscription } } = supabase.auth.onAuthStateChange((event, session) => {
+      if (event !== "SIGNED_OUT" && event !== "SIGNED_IN") return;
+      if (!session || (currentUserRef.current && currentUserRef.current.id !== session.user.id)) {
+        setChats([]);
+        setIncomingRequests([]);
+        setSelectedChatId(null);
+        setReplyText("");
+        setCurrentUser(null);
+      }
+      // Supabase auth callbacks must finish before calling Auth methods again.
+      setTimeout(() => {
+        if (isMounted) {
+          void setupRealtime();
+          void loadChats();
+        }
+      }, 0);
+    });
 
     // Fallback polling every 8 seconds (catches cases where realtime misses events)
     const pollInterval = setInterval(() => { if (isMounted) loadChats(); }, 8000);
 
     // Custom event listeners for same-tab notifications
-    window.addEventListener("new_message", loadChats);
     window.addEventListener("loop_follow_sync", loadChats);
 
     return () => {
       isMounted = false;
+      subscription.unsubscribe();
       if (channel) supabase.removeChannel(channel).catch(() => {});
       if (retryTimeout) clearTimeout(retryTimeout);
       clearInterval(pollInterval);
-      window.removeEventListener("new_message", loadChats);
       window.removeEventListener("loop_follow_sync", loadChats);
     };
   }, [loadChats]);
@@ -325,24 +225,15 @@ export default function Messages() {
     try {
       const result = await dbService.sendMessage(activeChat.id, text);
 
-      if (result?.id) {
-        // Replace optimistic message with the real one
-        setChats(prev => prev.map(c =>
-          c.id === activeChat.id
-            ? {
-                ...c,
-                messages: c.messages.map(m =>
-                  m.id === tempId ? { ...result } : m
-                )
-              }
-            : c
-        ));
-      } else {
-        // Failed — mark as error status (keep showing as "sending" / clock)
-        console.error("[sendMessage] No result returned from sendMessage");
-      }
-    } catch (err) {
-      console.error("[sendMessage] Exception:", err);
+      if (!result) throw new Error("Message could not be sent");
+      setChats(prev => prev.map(chat => chat.id === activeChat.id
+        ? { ...chat, messages: chat.messages.map(message => message.id === tempId ? result : message) }
+        : chat));
+    } catch {
+      setChats(prev => prev.map(chat => chat.id === activeChat.id
+        ? { ...chat, messages: chat.messages.filter(message => message.id !== tempId) }
+        : chat));
+      if (currentUserRef.current?.id === currentUser.id) setReplyText(value => value || text);
     } finally {
       setSending(false);
       // Reload from DB to get fresh state (also confirms the message is saved)
@@ -362,6 +253,10 @@ export default function Messages() {
   const handleAcceptRequest = async (req: FollowRequest) => {
     setAcceptingId(req.id);
     try {
+      if (!await dbService.acceptFollowRequest(req.id)) {
+        await loadChats();
+        return;
+      }
       setIncomingRequests(prev => prev.filter(r => r.id !== req.id));
       const newChatObj: RealChat = {
         id: req.senderId, name: req.senderName, username: req.senderUsername,
@@ -372,7 +267,6 @@ export default function Messages() {
       setActiveTab("chats");
       setNewChatFlash(req.senderId);
       setTimeout(() => setNewChatFlash(null), 3000);
-      await dbService.acceptFollowRequest(req.id);
       const updatedChats = await dbService.getChats();
       setChats(updatedChats);
       setSelectedChatId(updatedChats.find(c => c.id === req.senderId)?.id || req.senderId);
@@ -385,7 +279,7 @@ export default function Messages() {
 
   const handleRejectRequest = async (requestId: string) => {
     await dbService.rejectFollowRequest(requestId);
-    setIncomingRequests(prev => prev.filter(r => r.id !== requestId));
+    await loadChats();
   };
 
   const handleEnablePush = async () => {

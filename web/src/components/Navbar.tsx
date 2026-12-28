@@ -4,6 +4,7 @@ import React, { useState, useEffect, useRef, useCallback } from "react";
 import Link from "next/link";
 import { usePathname } from "next/navigation";
 import { supabase } from "@/app/utils/supabase";
+import { unsubscribeFromPush } from "@/app/utils/pushService";
 import { dbService, uploadFileToStorage, RealNotification } from "@/app/utils/dbService";
 import { useTheme } from "@/app/utils/ThemeProvider";
 import { withTimeout, logInfo, logError } from "@/app/utils/mobileOptimization";
@@ -164,30 +165,15 @@ export default function Navbar({ children }: { children: React.ReactNode }) {
     };
     checkUser();
 
-    const { data: { subscription } } = supabase.auth.onAuthStateChange(async () => {
-      try {
-        const active = await withTimeout(dbService.getActiveUser(), 8000, null, "Navbar.onAuthChange");
-        setUser(active);
-      } catch (err) {
-        logError("Navbar onAuthStateChange failed:", err);
+    const { data: { subscription } } = supabase.auth.onAuthStateChange((event) => {
+      if (event === "SIGNED_OUT") {
+        setUser(null);
+        setNotifications([]);
+        setUnreadCount(0);
+      } else if (event === "SIGNED_IN") {
+        setTimeout(checkUser, 0);
       }
     });
-
-    // Realtime follow requests live sync
-    const followChannel = supabase
-      .channel("follow_requests_live")
-      .on(
-        "postgres_changes",
-        { event: "*", schema: "public", table: "follow_requests" },
-        async () => {
-          try {
-            const data = await dbService.getNotifications();
-            setNotifications(data);
-            window.dispatchEvent(new Event("loop_follow_sync"));
-          } catch {}
-        }
-      )
-      .subscribe();
 
     // Realtime notifications live sync
     const notifChannel = supabase
@@ -234,7 +220,6 @@ export default function Navbar({ children }: { children: React.ReactNode }) {
 
     return () => {
       subscription.unsubscribe();
-      supabase.removeChannel(followChannel);
       supabase.removeChannel(notifChannel);
       window.removeEventListener("loop_auth_changed", checkUser);
       window.removeEventListener("loop_app_resume", handleAppResume);
@@ -249,12 +234,53 @@ export default function Navbar({ children }: { children: React.ReactNode }) {
     }
   }, [showNotifications, fetchNotifications]);
 
+  useEffect(() => {
+    if (!user?.id) return;
+    const userId = user.id;
+    let active = true;
+    const channel = supabase.channel(`loop-private:nav:${userId}`, { config: { private: true } })
+      .on("broadcast", { event: "received" }, async ({ payload }) => {
+        if (!active || typeof payload?.id !== "string") return;
+        const { data: message } = await supabase.from("messages").select("id, senderId, content")
+          .eq("id", payload.id).eq("receiverId", userId).maybeSingle();
+        if (!active || !message) return;
+        void dbService.markMessageDelivered(message.id);
+
+        const { data: sender } = await supabase.from("profiles").select("full_name, username, avatar_url")
+          .eq("id", message.senderId).maybeSingle();
+        const { data: { session } } = await supabase.auth.getSession();
+        if (!active || session?.user.id !== userId) return;
+
+        window.dispatchEvent(new CustomEvent("loop_new_message", { detail: {
+          senderId: message.senderId,
+          senderName: sender?.full_name || sender?.username,
+          senderUsername: sender?.username,
+          senderAvatar: sender?.avatar_url,
+          text: message.content,
+          chatId: message.senderId,
+        } }));
+      })
+      .on("broadcast", { event: "changed" }, async () => {
+        const [count, data] = await Promise.all([dbService.getTotalUnreadCount(), dbService.getNotifications()]);
+        if (!active) return;
+        setUnreadCount(count);
+        setNotifications(data);
+        window.dispatchEvent(new Event("loop_follow_sync"));
+      })
+      .subscribe();
+    return () => {
+      active = false;
+      void supabase.removeChannel(channel);
+    };
+  }, [user?.id]);
+
   const handleSignOut = async () => {
     sessionStorage.removeItem("loop_mock_session");
     localStorage.removeItem("loop_mock_session");
     window.dispatchEvent(new Event("loop_auth_changed"));
     try {
-      supabase.auth.signOut().catch(() => {});
+      await unsubscribeFromPush();
+      await supabase.auth.signOut();
     } catch {}
     window.location.href = "/login";
   };

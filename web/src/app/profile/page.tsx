@@ -5,6 +5,7 @@ import { dbService, RealPost, RealReel, RealUser, FollowRequest, uploadFileToSto
 import Link from "next/link";
 import PostDetailModal from "@/components/PostDetailModal";
 import { supabase } from "@/app/utils/supabase";
+import { unsubscribeFromPush } from "@/app/utils/pushService";
 import { useTheme } from "@/app/utils/ThemeProvider";
 
 export default function CreatorProfile() {
@@ -24,7 +25,8 @@ export default function CreatorProfile() {
     localStorage.removeItem("loop_mock_session");
     window.dispatchEvent(new Event("loop_auth_changed"));
     try {
-      supabase.auth.signOut().catch(() => {});
+      await unsubscribeFromPush();
+      await supabase.auth.signOut();
     } catch {}
     window.location.href = "/login";
   };

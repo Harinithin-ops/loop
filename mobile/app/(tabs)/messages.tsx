@@ -1,6 +1,7 @@
 import React, { useState, useEffect, useRef } from "react";
 import { View, Text, FlatList, Image, TextInput, TouchableOpacity, StyleSheet, ActivityIndicator, KeyboardAvoidingView, Platform } from "react-native";
 import { SafeAreaView } from "react-native-safe-area-context";
+import { supabase } from "../../src/utils/supabase";
 import { router } from "expo-router";
 import { dbService, RealChat, RealUser, FollowRequest } from "../../src/utils/dbService";
 import { COLORS, SPACING, RADIUS, FONTS } from "../../src/utils/theme";
@@ -17,32 +18,57 @@ export default function MessagesScreen() {
   const listRef = useRef<FlatList>(null);
 
   const load = async () => {
-    const u = await dbService.getActiveUser();
-    setUser(u);
-    if (u) {
+    const { data: { session } } = await supabase.auth.getSession();
+    const u = session ? await dbService.getActiveUser() : null;
+    if (u?.id === session?.user.id && u) {
+      setUser(u);
       const [c, r] = await Promise.all([dbService.getChats(), dbService.getIncomingRequests()]);
+      const { data } = await supabase.auth.getSession();
+      if (data.session?.user.id !== u.id) return;
       setChats(c); setRequests(r);
+    } else {
+      setUser(null);
+      setChats([]);
+      setRequests([]);
+      setSelectedChat(null);
+      setMessage("");
     }
     setLoading(false);
   };
 
-  useEffect(() => { load(); const t = setInterval(load, 8000); return () => clearInterval(t); }, []);
+  useEffect(() => {
+    void load();
+    const interval = setInterval(load, 8000);
+    const { data: { subscription } } = supabase.auth.onAuthStateChange((event) => {
+      if (event === "SIGNED_OUT") {
+        setUser(null);
+        setChats([]);
+        setRequests([]);
+        setSelectedChat(null);
+        setMessage("");
+      }
+    });
+    return () => {
+      clearInterval(interval);
+      subscription.unsubscribe();
+    };
+  }, []);
 
   const sendMessage = async () => {
     if (!message.trim() || !selectedChat || !user) return;
     const txt = message; setMessage("");
-    const opt = { id: "tmp_" + Date.now(), senderId: user.id, senderName: user.fullName, senderAvatar: user.avatar, text: txt, createdAt: new Date().toISOString(), isRead: false };
-    setChats(p => p.map(c => c.id === selectedChat.id ? { ...c, messages: [...c.messages, opt] } : c));
-    setSelectedChat(p => p ? { ...p, messages: [...p.messages, opt] } : p);
-    await dbService.sendMessage(selectedChat.id, txt);
+    if (!await dbService.sendMessage(selectedChat.id, txt)) {
+      setMessage(value => value || txt);
+      return;
+    }
+    await load();
     setTimeout(() => listRef.current?.scrollToEnd({ animated: true }), 200);
   };
 
   const acceptRequest = async (req: FollowRequest) => {
-    setRequests(p => p.filter(r => r.id !== req.id));
-    await dbService.acceptFollowRequest(req.id);
+    const accepted = await dbService.acceptFollowRequest(req.id);
     await load();
-    setTab("chats");
+    if (accepted) setTab("chats");
   };
 
   const fmt = (d: string) => { if (!d) return ""; const ms = Date.now() - new Date(d).getTime(); const m = Math.floor(ms / 60000); const h = Math.floor(ms / 3600000); if (m < 1) return "now"; if (m < 60) return `${m}m`; if (h < 24) return `${h}h`; return `${Math.floor(ms / 86400000)}d`; };
@@ -114,7 +140,7 @@ export default function MessagesScreen() {
             renderItem={({ item: c }) => {
               const last = c.messages[c.messages.length - 1];
               return (
-                <TouchableOpacity style={styles.chatRow} onPress={() => setSelectedChat(c)}>
+                <TouchableOpacity style={styles.chatRow} onPress={() => { setSelectedChat(c); void dbService.markMessagesAsRead(c.id).then(load); }}>
                   <View style={{ position: "relative" }}>
                     <Image source={{ uri: c.avatar }} style={styles.chatRowAvatar} />
                     {c.unreadCount > 0 && <View style={styles.badge}><Text style={{ color: "#fff", fontSize: 10 }}>{c.unreadCount}</Text></View>}

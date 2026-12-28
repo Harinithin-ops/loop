@@ -119,56 +119,9 @@ ALTER PUBLICATION supabase_realtime ADD TABLE public.notifications;
 
 ---
 
-## Part 3: Creating and Configuring the `public.follow_requests` Table 🤝
+## Part 3: Messaging and follow requests
 
-If you are experiencing issues sending or receiving follow requests, your `follow_requests` table may be missing proper **Row Level Security (RLS) policies**.
-
-Please open the **Supabase SQL Editor** and run the following script to create/repair the table and establish bulletproof, secure RLS policies:
-
-```sql
--- Step 1: Create the follow_requests table if it does not exist
-CREATE TABLE IF NOT EXISTS public.follow_requests (
-    id uuid DEFAULT gen_random_uuid() PRIMARY KEY,
-    "senderId" uuid REFERENCES public.profiles(id) ON DELETE CASCADE,
-    "receiverId" uuid REFERENCES public.profiles(id) ON DELETE CASCADE,
-    status text DEFAULT 'pending', -- 'pending', 'accepted', 'rejected'
-    "createdAt" timestamp with time zone DEFAULT now()
-);
-
--- Step 2: Enable RLS (Row Level Security) on the table
-ALTER TABLE public.follow_requests ENABLE ROW LEVEL SECURITY;
-
--- Step 3: Recreate Policies (Drop old ones first if they exist to prevent duplicates)
-DROP POLICY IF EXISTS "Allow anyone to insert follow requests" ON public.follow_requests;
-DROP POLICY IF EXISTS "Allow users to view their own follow requests" ON public.follow_requests;
-DROP POLICY IF EXISTS "Allow users to update follow requests" ON public.follow_requests;
-DROP POLICY IF EXISTS "Allow users to delete follow requests" ON public.follow_requests;
-
--- 3a. Allow inserting follow requests (anyone can send a request, protected by auth.uid verification)
-CREATE POLICY "Allow anyone to insert follow requests" 
-    ON public.follow_requests FOR INSERT 
-    WITH CHECK (true);
-
--- 3b. Allow viewing sent or received requests (sender or receiver can select)
-CREATE POLICY "Allow users to view their own follow requests" 
-    ON public.follow_requests FOR SELECT 
-    USING (auth.uid() = "senderId" OR auth.uid() = "receiverId");
-
--- 3c. Allow updating status (receiver accepts/rejects, sender can cancel)
-CREATE POLICY "Allow users to update follow requests" 
-    ON public.follow_requests FOR UPDATE 
-    USING (auth.uid() = "receiverId" OR auth.uid() = "senderId");
-
--- 3d. Allow deleting/unfollowing
-CREATE POLICY "Allow users to delete follow requests" 
-    ON public.follow_requests FOR DELETE 
-    USING (auth.uid() = "senderId" OR auth.uid() = "receiverId");
-
--- Step 4: Enable Realtime sync for instant follow updates
-ALTER PUBLICATION supabase_realtime ADD TABLE public.follow_requests;
-```
-
----
+Apply [supabase_messages_fix.sql](supabase_messages_fix.sql) to create or update the private messaging and follow request tables. See [the deployment guide](MULTI_USER_SETUP.md) for the matching web, mobile, and GraphQL settings.
 
 ## Part 4: Creating the `media` Storage Bucket 📂
 

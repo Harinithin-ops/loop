@@ -1,3 +1,5 @@
+import { supabase } from "./supabase";
+
 /**
  * pushService.ts
  * Client-side Web Push utility for Loop.
@@ -41,7 +43,7 @@ export async function registerServiceWorker(): Promise<ServiceWorkerRegistration
 }
 
 /** Convert a base64 VAPID public key to a Uint8Array for the PushManager */
-function urlBase64ToUint8Array(base64String: string): Uint8Array {
+function urlBase64ToUint8Array(base64String: string) {
   const padding = "=".repeat((4 - (base64String.length % 4)) % 4);
   const base64 = (base64String + padding).replace(/-/g, "+").replace(/_/g, "/");
   const rawData = window.atob(base64);
@@ -57,7 +59,7 @@ export async function requestPushPermission(userId: string): Promise<Notificatio
   if (!isPushSupported()) return "default";
 
   // Step 1 — request browser permission
-  const permission = await Notification.requestPermission();
+  const permission = Notification.permission === "granted" ? "granted" : await Notification.requestPermission();
   if (permission !== "granted") return permission;
 
   try {
@@ -75,18 +77,25 @@ export async function requestPushPermission(userId: string): Promise<Notificatio
       return "granted"; // permission granted but push won't work until key is set
     }
 
-    const subscription = await reg.pushManager.subscribe({
+    const subscription = await reg.pushManager.getSubscription() ?? await reg.pushManager.subscribe({
       userVisibleOnly: true,
       applicationServerKey: urlBase64ToUint8Array(vapidKey),
     });
 
     // Step 4 — save subscription to backend
-    await fetch("/api/push/subscribe/", {
+    const { data: { session } } = await supabase.auth.getSession();
+    if (!session || session.user.id !== userId) return permission;
+
+    const response = await fetch("/api/push/subscribe/", {
       method: "POST",
-      headers: { "Content-Type": "application/json" },
-      body: JSON.stringify({ userId, subscription }),
+      headers: {
+        "Content-Type": "application/json",
+        Authorization: `Bearer ${session.access_token}`,
+      },
+      body: JSON.stringify({ subscription }),
     });
 
+    if (!response.ok) throw new Error("Unable to register push subscription");
     console.log("[Loop Push] Subscribed successfully");
   } catch (err) {
     console.warn("[Loop Push] Subscription failed:", err);
@@ -95,7 +104,7 @@ export async function requestPushPermission(userId: string): Promise<Notificatio
   return permission;
 }
 
-/** Unsubscribe from all push notifications and remove from backend */
+/** Unsubscribe this browser from Loop push notifications. */
 export async function unsubscribeFromPush(): Promise<void> {
   if (!isPushSupported()) return;
   try {

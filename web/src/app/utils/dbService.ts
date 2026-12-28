@@ -149,75 +149,12 @@ export type FollowStatus = "none" | "pending" | "accepted" | "following";
 
 // ===================== HELPERS =====================
 
-export interface LocalFollowRequest {
-  id: string;
-  senderId: string;
-  receiverId: string;
-  status: "pending" | "accepted" | "rejected";
-  createdAt: string;
-}
-
-export interface LocalMessage {
-  id: string;
-  senderId: string;
-  receiverId: string;
-  content: string;
-  createdAt: string;
-  isRead: boolean;
-  status: MessageStatus;
-}
-
 export const DEMO_PROFILES: any[] = [];
 
 // UUID validation helper — prevents Postgres "invalid input syntax for type uuid" (HTTP 400) errors
 // when sim/demo IDs are used in Supabase queries on UUID-typed columns
 const UUID_REGEX = /^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/i;
 export const isValidUUID = (id: string): boolean => UUID_REGEX.test(id);
-
-// ===================== LOCAL STORAGE (SAME-DEVICE OPTIMISTIC CACHE ONLY) =====================
-// IMPORTANT: localStorage is ONLY for same-device optimistic UI updates.
-// It is NOT the source of truth for any data - Supabase is.
-// When multiple users on different devices interact, only Supabase data is shared.
-
-export const getLocalFollowRequests = (): LocalFollowRequest[] => {
-  if (typeof window === "undefined") return [];
-  try {
-    const raw = sessionStorage.getItem("loop_local_follow_requests") ||
-                localStorage.getItem("loop_local_follow_requests");
-    return raw ? JSON.parse(raw) : [];
-  } catch {
-    return [];
-  }
-};
-
-export const saveLocalFollowRequests = (requests: LocalFollowRequest[]) => {
-  if (typeof window === "undefined") return;
-  try {
-    sessionStorage.setItem("loop_local_follow_requests", JSON.stringify(requests));
-    localStorage.setItem("loop_local_follow_requests", JSON.stringify(requests));
-    window.dispatchEvent(new Event("loop_follow_sync"));
-  } catch {}
-};
-
-export const getLocalMessages = (): LocalMessage[] => {
-  if (typeof window === "undefined") return [];
-  try {
-    const raw = sessionStorage.getItem("loop_local_messages") ||
-                localStorage.getItem("loop_local_messages");
-    return raw ? JSON.parse(raw) : [];
-  } catch {
-    return [];
-  }
-};
-
-export const saveLocalMessages = (messages: LocalMessage[]) => {
-  if (typeof window === "undefined") return;
-  try {
-    sessionStorage.setItem("loop_local_messages", JSON.stringify(messages));
-    localStorage.setItem("loop_local_messages", JSON.stringify(messages));
-    window.dispatchEvent(new Event("loop_message_sync"));
-  } catch {}
-};
 
 export const getLocalStories = (): RealStory[] => {
   if (typeof window === "undefined") return [];
@@ -238,6 +175,22 @@ export const saveLocalStories = (stories: RealStory[]) => {
     window.dispatchEvent(new Event("loop_feed_refresh"));
   } catch {}
 };
+
+async function getSignedInUserId(): Promise<string | null> {
+  const { data } = await supabase.auth.getSession();
+  return data.session?.user.id ?? null;
+}
+
+async function changeFollowRequest(action: string, id: string): Promise<boolean> {
+  if (!isValidUUID(id)) return false;
+  const byRequest = action === "accept" || action === "reject";
+  const { data, error } = await supabase.rpc("loop_change_follow_request", {
+    request_action: action,
+    request_id: byRequest ? id : null,
+    target_user_id: byRequest ? null : id,
+  });
+  return !error && (!byRequest || !!data);
+}
 
 export const profileCache = new Map<string, { name: string; username: string; avatar: string; bio: string; gmail: string }>();
 
@@ -334,6 +287,7 @@ export { uploadFileToStorage };
 
 // In-memory cache to prevent high-frequency Supabase queries and connection rate-limiting
 let cachedActiveUser: RealUser | null = null;
+
 const profilesEnsured = new Set<string>();
 
 if (typeof window !== "undefined") {
@@ -1191,567 +1145,71 @@ export const dbService = {
 
   // =================== FOLLOW REQUEST SYSTEM ===================
 
-  async getFollowStatus(targetUserId: string): Promise<FollowStatus> {
-    const user = await this.getActiveUser();
-    if (!user) return "none";
-    if (user.id === targetUserId) return "none";
-
-    // 1. Check Supabase first (source of truth for real-time cross-device updates)
-    try {
-      const { data: accepted } = await supabase
-        .from("follow_requests")
-        .select("id, createdAt")
-        .eq("senderId", user.id)
-        .eq("receiverId", targetUserId)
-        .eq("status", "accepted")
-        .maybeSingle();
-
-      if (accepted) {
-        // Sync local storage so future local reads match
-        const localReqs = getLocalFollowRequests();
-        const existing = localReqs.find(r => r.senderId === user.id && r.receiverId === targetUserId);
-        if (!existing || existing.status !== "accepted") {
-          const filtered = localReqs.filter(r => !(r.senderId === user.id && r.receiverId === targetUserId));
-          filtered.push({
-            id: existing?.id || "req-" + Math.random().toString(36).substring(2, 9),
-            senderId: user.id,
-            receiverId: targetUserId,
-            status: "accepted",
-            createdAt: accepted.createdAt || existing?.createdAt || new Date().toISOString()
-          });
-          saveLocalFollowRequests(filtered);
-        }
-        return "following";
-      }
-
-      const { data: reverseAccepted } = await supabase
-        .from("follow_requests")
-        .select("id, createdAt")
-        .eq("senderId", targetUserId)
-        .eq("receiverId", user.id)
-        .eq("status", "accepted")
-        .maybeSingle();
-
-      if (reverseAccepted) {
-        // Sync local storage so future local reads match
-        const localReqs = getLocalFollowRequests();
-        const existing = localReqs.find(r => r.senderId === targetUserId && r.receiverId === user.id);
-        if (!existing || existing.status !== "accepted") {
-          const filtered = localReqs.filter(r => !(r.senderId === targetUserId && r.receiverId === user.id));
-          filtered.push({
-            id: existing?.id || "req-" + Math.random().toString(36).substring(2, 9),
-            senderId: targetUserId,
-            receiverId: user.id,
-            status: "accepted",
-            createdAt: reverseAccepted.createdAt || existing?.createdAt || new Date().toISOString()
-          });
-          saveLocalFollowRequests(filtered);
-        }
-        return "following";
-      }
-
-      const { data: pending } = await supabase
-        .from("follow_requests")
-        .select("id")
-        .eq("senderId", user.id)
-        .eq("receiverId", targetUserId)
-        .eq("status", "pending")
-        .maybeSingle();
-
-      if (pending) {
-        // Sync pending status locally if missing
-        const localReqs = getLocalFollowRequests();
-        const existing = localReqs.find(r => r.senderId === user.id && r.receiverId === targetUserId);
-        if (!existing) {
-          localReqs.push({
-            id: "req-" + Math.random().toString(36).substring(2, 9),
-            senderId: user.id,
-            receiverId: targetUserId,
-            status: "pending",
-            createdAt: new Date().toISOString()
-          });
-          saveLocalFollowRequests(localReqs);
-        }
-        return "pending";
-      }
-
-      const { data: reversePending } = await supabase
-        .from("follow_requests")
-        .select("id")
-        .eq("senderId", targetUserId)
-        .eq("receiverId", user.id)
-        .eq("status", "pending")
-        .maybeSingle();
-
-      if (reversePending) {
-        // Sync pending status locally if missing
-        const localReqs = getLocalFollowRequests();
-        const existing = localReqs.find(r => r.senderId === targetUserId && r.receiverId === user.id);
-        if (!existing) {
-          localReqs.push({
-            id: "req-" + Math.random().toString(36).substring(2, 9),
-            senderId: targetUserId,
-            receiverId: user.id,
-            status: "pending",
-            createdAt: new Date().toISOString()
-          });
-          saveLocalFollowRequests(localReqs);
-        }
-        return "pending";
-      }
-    } catch (e) {
-      console.warn("Supabase follow status check failed:", e);
-    }
-
-    // 2. Fallback to local storage (e.g. offline fallback or local mock data)
-    const localReqs = getLocalFollowRequests();
-    const localSent = localReqs.find(r => r.senderId === user.id && r.receiverId === targetUserId);
-    const localReceived = localReqs.find(r => r.senderId === targetUserId && r.receiverId === user.id);
-
-    if (localSent?.status === "accepted" || localReceived?.status === "accepted") return "following";
-    if (localSent?.status === "pending" || localReceived?.status === "pending") return "pending";
-
-    return "none";
-  },
-
-  async sendFollowRequest(targetUserId: string): Promise<boolean> {
-    const user = await this.getActiveUser();
-    if (!user || user.id === targetUserId) return false;
-
-    // 1. Save to localStorage for instant local UI feedback
-    const localReqs = getLocalFollowRequests();
-    const filtered = localReqs.filter(r =>
-      !(r.senderId === user.id && r.receiverId === targetUserId) &&
-      !(r.senderId === targetUserId && r.receiverId === user.id)
-    );
-    const newRequest: LocalFollowRequest = {
-      id: "local-req-" + Math.random().toString(36).substring(2, 9),
-      senderId: user.id,
-      receiverId: targetUserId,
-      status: "pending",
-      createdAt: new Date().toISOString()
-    };
-    filtered.push(newRequest);
-    saveLocalFollowRequests(filtered);
-
-    // 2. Try via Next.js API route (bypasses RLS using service role key)
-    try {
-      const res = await fetch(getApiUrl("/api/follow"), {
-        method: "POST",
-        headers: { "Content-Type": "application/json" },
-        body: JSON.stringify({
-          action: "send",
-          senderId: user.id,
-          receiverId: targetUserId,
-        }),
-      });
-      const json = await res.json();
-      if (!res.ok) {
-        console.warn("API follow request failed:", json.error);
-      } else {
-        console.log("Follow request sent via API:", json);
-        return true;
-      }
-    } catch (e) {
-      console.warn("API follow request exception (using Supabase fallback):", e);
-    }
-
-    // 3. Fallback: Try direct Supabase check-then-insert/update
-    try {
-      const { data: existing } = await supabase
-        .from("follow_requests")
-        .select("id")
-        .eq("senderId", user.id)
-        .eq("receiverId", targetUserId)
-        .maybeSingle();
-
-      if (existing) {
-        await supabase
-          .from("follow_requests")
-          .update({ status: "pending" })
-          .eq("id", existing.id);
-      } else {
-        await supabase
-          .from("follow_requests")
-          .insert({ senderId: user.id, receiverId: targetUserId, status: "pending" });
-      }
-    } catch (e) {
-      console.error("Supabase follow request insert failed:", e);
-    }
-
-    return true;
-  },
-
-  async cancelFollowRequest(targetUserId: string): Promise<boolean> {
-    const user = await this.getActiveUser();
-    if (!user) return false;
-
-    // 1. Delete from local storage
-    const localReqs = getLocalFollowRequests();
-    const filtered = localReqs.filter(r => 
-      !(r.senderId === user.id && r.receiverId === targetUserId)
-    );
-    saveLocalFollowRequests(filtered);
-
-    // 2. Try Supabase delete
-    try {
-      await supabase
-        .from("follow_requests")
-        .delete()
-        .eq("senderId", user.id)
-        .eq("receiverId", targetUserId)
-        .eq("status", "pending");
-    } catch (e) {
-      console.warn("Supabase cancel follow request failed:", e);
-    }
-
-    return true;
-  },
-
-  async acceptFollowRequest(requestId: string): Promise<boolean> {
-    // 1. Find the request first to see who sent it
-    const localReqs = getLocalFollowRequests();
-    const req = localReqs.find(r => r.id === requestId);
-    let updated = localReqs.map(r => r.id === requestId ? { ...r, status: "accepted" as const } : r);
-
-    if (req) {
-      // Also add the reverse request to local storage so both are accepted locally (mutual follow)
-      const reverseExists = updated.some(r => r.senderId === req.receiverId && r.receiverId === req.senderId);
-      if (!reverseExists) {
-        updated.push({
-          id: "local-req-rev-" + Math.random().toString(36).substring(2, 9),
-          senderId: req.receiverId,
-          receiverId: req.senderId,
-          status: "accepted",
-          createdAt: new Date().toISOString()
-        });
-      } else {
-        updated = updated.map(r => 
-          (r.senderId === req.receiverId && r.receiverId === req.senderId)
-            ? { ...r, status: "accepted" as const }
-            : r
-        );
-      }
-    }
-    saveLocalFollowRequests(updated);
-
-    // 2. Use API route (bypasses RLS)
-    try {
-      const res = await fetch(getApiUrl("/api/follow"), {
-        method: "POST",
-        headers: { "Content-Type": "application/json" },
-        body: JSON.stringify({ action: "accept", requestId }),
-      });
-      if (!res.ok) {
-        const json = await res.json();
-        console.warn("API accept follow request failed:", json.error);
-      }
-    } catch (e) {
-      console.warn("API accept follow request exception (using Supabase fallback):", e);
-      // Fallback to direct Supabase
-      try {
-        await supabase.from("follow_requests").update({ status: "accepted" }).eq("id", requestId);
-      } catch {}
-    }
-
-    return true;
-  },
-
-  async rejectFollowRequest(requestId: string): Promise<boolean> {
-    // 1. Update in local storage
-    const localReqs = getLocalFollowRequests();
-    const updated = localReqs.map(r => r.id === requestId ? { ...r, status: "rejected" as const } : r);
-    saveLocalFollowRequests(updated);
-
-    // 2. Use API route (bypasses RLS)
-    try {
-      const res = await fetch(getApiUrl("/api/follow"), {
-        method: "POST",
-        headers: { "Content-Type": "application/json" },
-        body: JSON.stringify({ action: "reject", requestId }),
-      });
-      if (!res.ok) {
-        const json = await res.json();
-        console.warn("API reject follow request failed:", json.error);
-      }
-    } catch (e) {
-      console.warn("API reject follow request exception (using Supabase fallback):", e);
-      // Fallback to direct Supabase
-      try {
-        await supabase.from("follow_requests").update({ status: "rejected" }).eq("id", requestId);
-      } catch {}
-    }
-
-    return true;
-  },
-
-  async unfollowUser(targetUserId: string): Promise<boolean> {
-    const user = await this.getActiveUser();
-    if (!user) return false;
-
-    // 1. Delete from local storage
-    const localReqs = getLocalFollowRequests();
-    const filtered = localReqs.filter(r => 
-      !(r.senderId === user.id && r.receiverId === targetUserId) &&
-      !(r.senderId === targetUserId && r.receiverId === user.id)
-    );
-    saveLocalFollowRequests(filtered);
-
-    // 2. Try Supabase delete
-    try {
-      await supabase
-        .from("follow_requests")
-        .delete()
-        .eq("senderId", user.id)
-        .eq("receiverId", targetUserId)
-        .eq("status", "accepted");
-
-      await supabase
-        .from("follow_requests")
-        .delete()
-        .eq("senderId", targetUserId)
-        .eq("receiverId", user.id)
-        .eq("status", "accepted");
-    } catch (e) {
-      console.warn("Supabase unfollow user failed:", e);
-    }
-
-    return true;
-  },
-
-  async getIncomingRequests(): Promise<FollowRequest[]> {
-    const user = await this.getActiveUser();
-    if (!user) return [];
-
-    const requestsMap = new Map<string, any>();
-
-    // 1. Query Supabase directly (preferred for speed & efficiency - uses direct RLS check)
-    let fetchedDirectly = false;
-    try {
-      const { data, error } = await supabase
-        .from("follow_requests")
-        .select("*")
-        .eq("receiverId", user.id)
-        .eq("status", "pending")
-        .order("createdAt", { ascending: false });
-
-      if (!error && data) {
-        data.forEach((r: any) => {
-          requestsMap.set(`${r.senderId}-${r.receiverId}`, {
-            id: r.id,
-            senderId: r.senderId,
-            status: r.status,
-            createdAt: r.createdAt,
-          });
-        });
-        fetchedDirectly = true;
-      }
-    } catch (e) {
-      console.warn("Direct follow requests fetch failed, falling back to API:", e);
-    }
-
-    // Fallback: Fetch via API route only if direct query failed
-    if (!fetchedDirectly) {
-      try {
-        const res = await fetch(getApiUrl("/api/follow"), {
-          method: "POST",
-          headers: { "Content-Type": "application/json" },
-          body: JSON.stringify({ action: "incoming", receiverId: user.id }),
-        });
-        if (res.ok) {
-          const json = await res.json();
-          (json.requests || []).forEach((r: any) => {
-            requestsMap.set(`${r.senderId}-${r.receiverId}`, {
-              id: r.id,
-              senderId: r.senderId,
-              status: r.status,
-              createdAt: r.createdAt,
-            });
-          });
-        }
-      } catch (e) {
-        console.warn("API follow requests fallback failed:", e);
-      }
-    }
-
-    // 2. Merge localStorage (for same-device local requests)
-    const localReqs = getLocalFollowRequests();
-    localReqs.forEach(r => {
-      if (r.receiverId === user.id && r.status === "pending") {
-        if (!requestsMap.has(`${r.senderId}-${r.receiverId}`)) {
-          requestsMap.set(`${r.senderId}-${r.receiverId}`, r);
-        }
-      }
-    });
-
-    const combined = Array.from(requestsMap.values());
-
-    // 3. Pre-batch missing profiles for the combined requests in ONE database query
-    const senderIds = Array.from(new Set(combined.map((r: any) => r.senderId)));
-    const missingIds = senderIds.filter((id) => !profileCache.has(id));
-    if (missingIds.length > 0) {
-      try {
-        const { data: dbProfiles } = await supabase
-          .from("profiles")
-          .select("*")
-          .in("id", missingIds);
-        if (dbProfiles) {
-          dbProfiles.forEach((p: any) => {
-            profileCache.set(p.id, {
-              name: p.full_name || p.username || "Unknown User",
-              username: p.username || "",
-              avatar: p.avatar_url || "/images/avatar_marcus_1779191788520.png",
-              bio: p.bio || "",
-              gmail: p.gmail || "",
-            });
-          });
-        }
-      } catch (e) {
-        console.warn("Batch profile prefetch error in getIncomingRequests:", e);
-      }
-    }
-
-    return Promise.all(
-      combined.map(async (r: any) => {
-        const profile = await getProfile(r.senderId);
-        return {
-          id: r.id,
-          senderId: r.senderId,
-          senderName: profile.name,
-          senderUsername: profile.username,
-          senderAvatar: profile.avatar,
-          status: r.status,
-          createdAt: r.createdAt,
-        };
-      })
-    );
-  },
-
-  // =================== FOLLOWER COUNTS ===================
-
   async getFollowerCount(userId: string): Promise<number> {
-    // Skip Supabase query for non-UUID IDs to prevent HTTP 400
-    if (!isValidUUID(userId)) {
-      const localReqs = getLocalFollowRequests();
-      return localReqs.filter(r => r.receiverId === userId && r.status === "accepted").length;
-    }
-    let count = 0;
-    try {
-      const { count: dbCount } = await supabase
-        .from("follow_requests")
-        .select("*", { count: "exact", head: true })
-        .eq("receiverId", userId)
-        .eq("status", "accepted");
-      count = dbCount || 0;
-    } catch (e) {
-      console.warn("Supabase getFollowerCount failed:", e);
-    }
-
-    const localReqs = getLocalFollowRequests();
-    const localCount = localReqs.filter(r => r.receiverId === userId && r.status === "accepted").length;
-
-    return Math.max(count, localCount);
+    if (!isValidUUID(userId)) return 0;
+    const { data } = await supabase.rpc("loop_follow_counts", { profile_id: userId }).single();
+    return Number((data as { followers: number } | null)?.followers ?? 0);
   },
 
   async getFollowingCount(userId: string): Promise<number> {
-    // Skip Supabase query for non-UUID IDs to prevent HTTP 400
-    if (!isValidUUID(userId)) {
-      const localReqs = getLocalFollowRequests();
-      return localReqs.filter(r => r.senderId === userId && r.status === "accepted").length;
-    }
-    let count = 0;
-    try {
-      const { count: dbCount } = await supabase
-        .from("follow_requests")
-        .select("*", { count: "exact", head: true })
-        .eq("senderId", userId)
-        .eq("status", "accepted");
-      count = dbCount || 0;
-    } catch (e) {
-      console.warn("Supabase getFollowingCount failed:", e);
-    }
+    if (!isValidUUID(userId)) return 0;
+    const { data } = await supabase.rpc("loop_follow_counts", { profile_id: userId }).single();
+    return Number((data as { following: number } | null)?.following ?? 0);
+  },
 
-    const localReqs = getLocalFollowRequests();
-    const localCount = localReqs.filter(r => r.senderId === userId && r.status === "accepted").length;
+  async getFollowStatus(targetUserId: string): Promise<FollowStatus> {
+    const userId = await getSignedInUserId();
+    if (!userId || !isValidUUID(targetUserId) || targetUserId === userId) return "none";
+    const { data } = await supabase.from("follow_requests").select("status, senderId")
+      .or(`and(senderId.eq.${userId},receiverId.eq.${targetUserId}),and(senderId.eq.${targetUserId},receiverId.eq.${userId})`);
+    if (data?.some(request => request.status === "accepted")) return "following";
+    return data?.some(request => request.senderId === userId && request.status === "pending") ? "pending" : "none";
+  },
 
-    return Math.max(count, localCount);
+  async sendFollowRequest(targetUserId: string): Promise<boolean> {
+    return changeFollowRequest("send", targetUserId);
+  },
+
+  async cancelFollowRequest(targetUserId: string): Promise<boolean> {
+    return changeFollowRequest("cancel", targetUserId);
+  },
+
+  async unfollowUser(targetUserId: string): Promise<boolean> {
+    return changeFollowRequest("unfollow", targetUserId);
+  },
+
+  async acceptFollowRequest(requestId: string): Promise<boolean> {
+    return changeFollowRequest("accept", requestId);
+  },
+
+  async rejectFollowRequest(requestId: string): Promise<boolean> {
+    return changeFollowRequest("reject", requestId);
+  },
+
+  async getIncomingRequests(): Promise<FollowRequest[]> {
+    const userId = await getSignedInUserId();
+    if (!userId) return [];
+    const { data } = await supabase.from("follow_requests").select("id, senderId, status, createdAt")
+      .eq("receiverId", userId).eq("status", "pending").order("createdAt", { ascending: false });
+    return Promise.all((data ?? []).map(async request => {
+      const profile = await getProfile(request.senderId);
+      return {
+        id: request.id,
+        senderId: request.senderId,
+        senderName: profile.name,
+        senderUsername: profile.username,
+        senderAvatar: profile.avatar,
+        status: request.status,
+        createdAt: request.createdAt,
+      };
+    }));
   },
 
   async getConnectedUserIds(userId: string): Promise<string[]> {
-    const ids = new Set<string>();
-    const localReqs = getLocalFollowRequests();
-    let updatedLocal = [...localReqs];
-    let dirty = false;
-
-    // Only query Supabase if userId is a valid UUID
-    if (isValidUUID(userId)) {
-      try {
-        const { data: sent } = await supabase
-          .from("follow_requests")
-          .select("id, receiverId, createdAt")
-          .eq("senderId", userId)
-          .eq("status", "accepted");
-
-        const { data: received } = await supabase
-          .from("follow_requests")
-          .select("id, senderId, createdAt")
-          .eq("receiverId", userId)
-          .eq("status", "accepted");
-
-        if (sent) {
-          sent.forEach((r: any) => {
-            ids.add(r.receiverId);
-            const existing = updatedLocal.find(l => l.senderId === userId && l.receiverId === r.receiverId);
-            if (!existing || existing.status !== "accepted") {
-              updatedLocal = updatedLocal.filter(l => !(l.senderId === userId && l.receiverId === r.receiverId));
-              updatedLocal.push({
-                id: r.id || "req-" + Math.random().toString(36).substring(2, 9),
-                senderId: userId,
-                receiverId: r.receiverId,
-                status: "accepted",
-                createdAt: r.createdAt || new Date().toISOString()
-              });
-              dirty = true;
-            }
-          });
-        }
-
-        if (received) {
-          received.forEach((r: any) => {
-            ids.add(r.senderId);
-            const existing = updatedLocal.find(l => l.senderId === r.senderId && l.receiverId === userId);
-            if (!existing || existing.status !== "accepted") {
-              updatedLocal = updatedLocal.filter(l => !(l.senderId === r.senderId && l.receiverId === userId));
-              updatedLocal.push({
-                id: r.id || "req-" + Math.random().toString(36).substring(2, 9),
-                senderId: r.senderId,
-                receiverId: userId,
-                status: "accepted",
-                createdAt: r.createdAt || new Date().toISOString()
-              });
-              dirty = true;
-            }
-          });
-        }
-      } catch (e) {
-        console.warn("Supabase getConnectedUserIds failed:", e);
-      }
-    } // end isValidUUID guard
-
-    if (dirty) {
-      saveLocalFollowRequests(updatedLocal);
-    }
-
-    // Fallback/merge from local storage
-    const currentLocal = getLocalFollowRequests();
-    currentLocal.forEach(r => {
-      if (r.status === "accepted") {
-        if (r.senderId === userId) ids.add(r.receiverId);
-        if (r.receiverId === userId) ids.add(r.senderId);
-      }
-    });
-
-    return Array.from(ids);
+    if (userId !== await getSignedInUserId()) return [];
+    const { data } = await supabase.from("follow_requests").select("senderId, receiverId")
+      .or(`senderId.eq.${userId},receiverId.eq.${userId}`).eq("status", "accepted");
+    return [...new Set((data ?? []).map(request => request.senderId === userId ? request.receiverId : request.senderId))];
   },
 
   // Legacy compatibility
@@ -1764,35 +1222,13 @@ export const dbService = {
       await this.cancelFollowRequest(followingId);
       return false;
     } else {
-      await this.sendFollowRequest(followingId);
-      return true;
+      return this.sendFollowRequest(followingId);
     }
   },
 
   async isFollowing(followerId: string, followingId: string): Promise<boolean> {
-    const localReqs = getLocalFollowRequests();
-    const localIsFollowing = localReqs.some(r => 
-      r.status === "accepted" &&
-      ((r.senderId === followerId && r.receiverId === followingId) ||
-       (r.senderId === followingId && r.receiverId === followerId))
-    );
-    if (localIsFollowing) return true;
-
-    try {
-      const { data } = await supabase
-        .from("follow_requests")
-        .select("id")
-        .or(
-          `and(senderId.eq.${followerId},receiverId.eq.${followingId},status.eq.accepted),and(senderId.eq.${followingId},receiverId.eq.${followerId},status.eq.accepted)`
-        )
-        .maybeSingle();
-
-      return !!data;
-    } catch (e) {
-      console.warn("Supabase isFollowing check failed:", e);
-    }
-
-    return false;
+    if (followerId !== await getSignedInUserId()) return false;
+    return (await this.getFollowStatus(followingId)) === "following";
   },
 
   async getFollowingList(userId: string): Promise<string[]> {
@@ -1841,109 +1277,21 @@ export const dbService = {
 
     const chats: RealChat[] = await Promise.all(
       profiles.map(async (profile: any) => {
-        let dbMessages: any[] = [];
-        // Try the API route first (service role key — bypasses RLS on server side)
-        try {
-          const res = await fetch(getApiUrl("/api/messages"), {
-            method: "POST",
-            headers: { "Content-Type": "application/json" },
-            body: JSON.stringify({ action: "get", userId: user.id, otherId: profile.id })
-          });
-          if (res.ok) {
-            const resultData = await res.json();
-            if (resultData.messages) {
-              dbMessages = resultData.messages;
-            }
-          } else {
-            console.warn("[getChats] API query returned error:", res.status);
-            throw new Error(`API returned error ${res.status}`);
-          }
-        } catch (apiErr) {
-          console.warn("[getChats] API query failed, falling back to direct Supabase select...", apiErr);
-          // Fallback to direct Supabase select (requires valid RLS)
-          try {
-            let sentResult = await supabase
-              .from("messages")
-              .select("*")
-              .eq("senderId", user.id)
-              .eq("receiverId", profile.id)
-              .order("createdAt", { ascending: true });
+        const { data } = await supabase.from("messages")
+          .select("id, senderId, content, createdAt, isRead, status")
+          .or(`and(senderId.eq.${user.id},receiverId.eq.${profile.id}),and(senderId.eq.${profile.id},receiverId.eq.${user.id})`)
+          .order("createdAt");
 
-            let receivedResult = await supabase
-              .from("messages")
-              .select("*")
-              .eq("senderId", profile.id)
-              .eq("receiverId", user.id)
-              .order("createdAt", { ascending: true });
-
-            // Fallback to snake_case if camelCase query fails
-            if (sentResult.error || receivedResult.error) {
-              const [sentSnake, receivedSnake] = await Promise.all([
-                supabase
-                  .from("messages")
-                  .select("*")
-                  .eq("sender_id", user.id)
-                  .eq("receiver_id", profile.id)
-                  .order("created_at", { ascending: true }),
-                supabase
-                  .from("messages")
-                  .select("*")
-                  .eq("sender_id", profile.id)
-                  .eq("receiver_id", user.id)
-                  .order("created_at", { ascending: true })
-              ]);
-              sentResult = sentSnake;
-              receivedResult = receivedSnake;
-            }
-
-            const sentMsgs = sentResult.error ? [] : (sentResult.data || []);
-            const receivedMsgs = receivedResult.error ? [] : (receivedResult.data || []);
-            dbMessages = [...sentMsgs, ...receivedMsgs];
-          } catch (directErr) {
-            console.error("[getChats] Direct Supabase fallback failed:", directErr);
-          }
-        }
-
-
-        const localMsgs = getLocalMessages().filter(m => 
-          (m.senderId === user.id && m.receiverId === profile.id) ||
-          (m.senderId === profile.id && m.receiverId === user.id)
-        );
-
-        const messageMap = new Map<string, any>();
-        dbMessages.forEach(m => {
-          const dbStatus: MessageStatus = (m.status as MessageStatus) || (m.is_read || m.isRead ? "read" : "sent");
-          messageMap.set(m.id, {
-            id: m.id,
-            senderId: m.sender_id || m.senderId,
-            senderName: (m.sender_id || m.senderId) === user.id ? user.fullName : (profile.full_name || profile.username),
-            senderAvatar: (m.sender_id || m.senderId) === user.id ? user.avatar : (profile.avatar_url || "/images/avatar_marcus_1779191788520.png"),
-            text: m.content,
-            createdAt: m.created_at || m.createdAt,
-            isRead: m.is_read ?? m.isRead ?? true,
-            status: dbStatus,
-          });
-        });
-
-        localMsgs.forEach(m => {
-          // Local-only messages: respect the status stored in localStorage
-          // (may be "sending" or "sent" for optimistic messages not yet in DB)
-          if (!messageMap.has(m.id)) {
-            messageMap.set(m.id, {
-              id: m.id,
-              senderId: m.senderId,
-              senderName: m.senderId === user.id ? user.fullName : (profile.full_name || profile.username),
-              senderAvatar: m.senderId === user.id ? user.avatar : (profile.avatar_url || "/images/avatar_marcus_1779191788520.png"),
-              text: m.content,
-              createdAt: m.createdAt,
-              isRead: m.isRead ?? true,
-              status: m.status || (m.isRead ? "read" : "sent"),
-            });
-          }
-        });
-
-        const msgList = Array.from(messageMap.values());
-        msgList.sort((a, b) => new Date(a.createdAt).getTime() - new Date(b.createdAt).getTime());
+        const msgList: RealMessage[] = (data ?? []).map(message => ({
+          id: message.id,
+          senderId: message.senderId,
+          senderName: message.senderId === user.id ? user.fullName : (profile.full_name || profile.username),
+          senderAvatar: message.senderId === user.id ? user.avatar : (profile.avatar_url || "/images/avatar_marcus_1779191788520.png"),
+          text: message.content,
+          createdAt: message.createdAt,
+          isRead: message.isRead ?? false,
+          status: message.isRead ? "read" : (message.status || "sent"),
+        }));
 
         const unread = msgList.filter(
           (m) => m.senderId !== user.id && !m.isRead
@@ -1973,352 +1321,70 @@ export const dbService = {
   },
 
   async getMessageRequests(): Promise<RealChat[]> {
-    const user = await this.getActiveUser();
-    if (!user) return [];
-
-    const pendingReqsMap = new Map<string, any>();
-
-    try {
-      const { data } = await supabase
-        .from("follow_requests")
-        .select("*")
-        .eq("receiverId", user.id)
-        .eq("status", "pending");
-      if (data) {
-        data.forEach(r => pendingReqsMap.set(r.senderId, r));
-      }
-    } catch (e) {
-      console.warn("Supabase fetch message requests failed:", e);
-    }
-
-    const localReqs = getLocalFollowRequests();
-    localReqs.forEach(r => {
-      if (r.receiverId === user.id && r.status === "pending") {
-        pendingReqsMap.set(r.senderId, r);
-      }
-    });
-
-    const senderIds = Array.from(pendingReqsMap.keys());
-    if (senderIds.length === 0) return [];
-
-    let dbProfiles: any[] = [];
-    try {
-      const { data } = await supabase
-        .from("profiles")
-        .select("*")
-        .in("id", senderIds);
-      if (data) dbProfiles = data;
-    } catch (e) {
-      console.warn("Supabase fetch profiles for message requests failed:", e);
-    }
-
-    const profiles = senderIds.map(id => {
-      const dbProf = dbProfiles.find(p => p.id === id);
-      if (dbProf) return dbProf;
-      const demo = DEMO_PROFILES.find(p => p.id === id);
-      if (demo) {
-        return {
-          id: demo.id,
-          full_name: demo.full_name,
-          username: demo.username,
-          avatar_url: demo.avatar_url
-        };
-      }
-      return {
-        id,
-        full_name: "User " + id.substring(0, 4),
-        username: "user_" + id.substring(0, 4),
-        avatar_url: "/images/avatar_marcus_1779191788520.png"
-      };
-    });
-
-    return profiles.map((profile: any) => ({
-      id: profile.id,
-      name: profile.full_name || profile.username || "User",
-      username: profile.username || "",
-      avatar: profile.avatar_url || "/images/avatar_marcus_1779191788520.png",
+    return (await this.getIncomingRequests()).map(request => ({
+      id: request.senderId,
+      name: request.senderName,
+      username: request.senderUsername,
+      avatar: request.senderAvatar,
       messages: [],
       unreadCount: 1,
       lastMessageTime: "",
     }));
   },
 
-  async sendMessage(
-    receiverId: string,
-    text: string
-  ): Promise<RealMessage | null> {
-    const user = await this.getActiveUser();
-    if (!user) return null;
-
-    const timestamp = new Date().toISOString();
-
-    let savedId: string | null = null;
-    const apiUrl = getApiUrl("/api/messages");
-    console.log("[sendMessage] Fetching API URL:", apiUrl);
-
+  async sendMessage(receiverId: string, text: string): Promise<RealMessage | null> {
+    const { data: { session } } = await supabase.auth.getSession();
+    if (!session || !isValidUUID(receiverId)) return null;
     try {
-      const res = await fetch(apiUrl, {
+      const response = await fetch(getApiUrl("/api/messages"), {
         method: "POST",
-        headers: { "Content-Type": "application/json" },
-        body: JSON.stringify({
-          action: "send",
-          senderId: user.id,
-          receiverId: receiverId,
-          content: text
-        })
+        headers: {
+          "Content-Type": "application/json",
+          Authorization: `Bearer ${session.access_token}`,
+        },
+        body: JSON.stringify({ action: "send", receiverId, content: text }),
       });
-      if (res.ok) {
-        const resultData = await res.json();
-        if (resultData.data?.id) {
-          savedId = resultData.data.id;
-        } else {
-          console.warn("[sendMessage] API route succeeded but returned no ID:", resultData);
-        }
-      } else {
-        const errText = await res.text();
-        console.error("[sendMessage] API route returned error:", res.status, errText);
-        throw new Error(`API ${res.status}: ${errText}`);
-      }
-    } catch (apiErr) {
-      console.error("[sendMessage] API route failed with exception:", apiErr);
-      // PRIORITY 2: Fall back to direct client-side insert (requires valid RLS + auth session)
-      try {
-        const ccResult = await supabase
-          .from("messages")
-          .insert({
-            senderId: user.id,
-            receiverId: receiverId,
-            content: text
-          })
-          .select()
-          .single();
-
-        let data = ccResult.data;
-        let error = ccResult.error;
-
-        if (error) {
-          console.warn("[sendMessage] Direct camelCase insert failed, trying snake_case fallback...", error.message);
-          const snakeResult = await supabase
-            .from("messages")
-            .insert({
-              sender_id: user.id,
-              receiver_id: receiverId,
-              content: text
-            })
-            .select()
-            .single();
-          
-          if (!snakeResult.error) {
-            data = snakeResult.data;
-            error = null;
-          } else {
-            console.error("[sendMessage] Both direct inserts failed.\nCamelCase Error:", ccResult.error.message, "\nSnake_case Error:", snakeResult.error.message);
-          }
-        }
-
-        if (!error && data?.id) {
-          savedId = data.id;
-        }
-      } catch (directErr) {
-        console.error("[sendMessage] Both send methods failed:", directErr);
-      }
+      if (!response.ok) return null;
+      const { data } = await response.json();
+      const user = await this.getActiveUser();
+      if (!user || user.id !== session.user.id || user.id !== await getSignedInUserId()) return null;
+      return {
+        id: data.id,
+        senderId: user.id,
+        senderName: user.fullName,
+        senderAvatar: user.avatar,
+        text: data.content,
+        createdAt: data.createdAt,
+        isRead: false,
+        status: "sent",
+      };
+    } catch {
+      return null;
     }
-
-    const finalStatus: MessageStatus = savedId ? "sent" : "sending";
-    const msgId = savedId || ("local-msg-" + Math.random().toString(36).substring(2, 9));
-
-    const newMsg: LocalMessage = {
-      id: msgId,
-      senderId: user.id,
-      receiverId: receiverId,
-      content: text,
-      createdAt: timestamp,
-      isRead: false,
-      status: finalStatus,
-    };
-
-    const localMsgs = getLocalMessages().filter(m => m.id !== msgId); // avoid duplicates if retrying
-    localMsgs.push(newMsg);
-    saveLocalMessages(localMsgs);
-
-    // ── NOTIFICATION TRIGGERS (non-blocking, fire-and-forget) ──────────────────
-
-    // 3a. Internal: dispatch window event for the MessageToast component
-    //     The receiver's browser tab (if open) will pick this up via Supabase realtime.
-    //     We fire this on the sender's side too — the toast suppresses itself on /messages.
-    if (typeof window !== "undefined") {
-      try {
-        window.dispatchEvent(
-          new CustomEvent("loop_new_message", {
-            detail: {
-              senderId: user.id,
-              senderName: user.fullName,
-              senderUsername: user.username,
-              senderAvatar: user.avatar,
-              text,
-              chatId: receiverId,
-            },
-          })
-        );
-      } catch {}
-    }
-
-    // 3b. External: trigger Web Push via server-side API (fire-and-forget)
-    //     The API will look up the receiver's push subscriptions and deliver a push notification.
-    try {
-      fetch(getApiUrl("/api/push/send"), {
-        method: "POST",
-        headers: { "Content-Type": "application/json" },
-        body: JSON.stringify({
-          receiverId,
-          title: `${user.fullName || user.username}`,
-          body: text.length > 80 ? text.slice(0, 77) + "…" : text,
-          url: "/messages",
-        }),
-      }).catch(() => {}); // truly fire-and-forget
-    } catch {}
-
-    // 3c. Realtime WebSocket Broadcast: send event directly to receiver's channel
-    try {
-      const rxChannel = supabase.channel(`messages_v2_${receiverId}`);
-      rxChannel.subscribe((status) => {
-        if (status === "SUBSCRIBED") {
-          rxChannel.send({
-            type: "broadcast",
-            event: "new_message",
-            payload: {
-              id: msgId,
-              senderId: user.id,
-              receiverId: receiverId,
-              text,
-              createdAt: timestamp,
-            }
-          }).then(() => {
-            supabase.removeChannel(rxChannel);
-          });
-        }
-      });
-    } catch (e) {
-      console.warn("[Realtime Broadcast] Failed:", e);
-    }
-
-    return {
-      id: msgId,
-      senderId: user.id,
-      senderName: user.fullName,
-      senderAvatar: user.avatar,
-      text: text,
-      createdAt: timestamp,
-      isRead: false,
-      status: finalStatus,
-    };
   },
 
-
-  async markMessagesAsRead(
-    chatUserId: string
-  ): Promise<void> {
-    const user = await this.getActiveUser();
-    if (!user) return;
-
-    // Update localStorage cache immediately (always works)
-    const localMsgs = getLocalMessages();
-    const updated = localMsgs.map(m => {
-      if (m.senderId === chatUserId && m.receiverId === user.id && !m.isRead) {
-        return { ...m, isRead: true, status: "read" as MessageStatus };
-      }
-      return m;
+  async markMessagesAsRead(chatUserId: string): Promise<void> {
+    if (!isValidUUID(chatUserId)) return;
+    await supabase.rpc("loop_message_receipt", {
+      receipt_status: "read",
+      chat_user_id: chatUserId,
     });
-    saveLocalMessages(updated);
-
-    // Update Supabase via API route (uses service role key, bypasses RLS)
-    if (isValidUUID(chatUserId) && isValidUUID(user.id)) {
-      try {
-        await fetch(getApiUrl("/api/messages"), {
-          method: "POST",
-          headers: { "Content-Type": "application/json" },
-          body: JSON.stringify({
-            action: "update_status",
-            // We update all messages in this conversation as read
-            // The API route will handle the bulk update via messageId=null special case
-            chatUserId,
-            receiverId: user.id,
-            status: "read"
-          })
-        });
-      } catch {}
-
-      // Also try direct Supabase update (will work if RLS is properly configured)
-      try {
-        const { error } = await supabase
-          .from("messages")
-          .update({ isRead: true })
-          .eq("senderId", chatUserId)
-          .eq("receiverId", user.id);
-        if (error) {
-          await supabase
-            .from("messages")
-            .update({ is_read: true })
-            .eq("sender_id", chatUserId)
-            .eq("receiver_id", user.id);
-        }
-      } catch {}
-    }
-
-    // Broadcast read receipt to the sender's channel
-    try {
-      const rxChannel = supabase.channel(`messages_v2_${chatUserId}`);
-      rxChannel.subscribe((status) => {
-        if (status === "SUBSCRIBED") {
-          rxChannel.send({
-            type: "broadcast",
-            event: "read_receipt",
-            payload: {
-              readerId: user.id,
-            }
-          }).then(() => {
-            supabase.removeChannel(rxChannel);
-          });
-        }
-      });
-    } catch (e) {
-      console.warn("[Realtime Broadcast] Read receipt failed:", e);
-    }
   },
 
-  /**
-   * markMessageDelivered — called by the receiver's realtime handler when a new message INSERT arrives.
-   * Updates the message status from "sent" → "delivered" in Supabase so the sender can see ✓✓ gray.
-   * Non-critical: fails silently if status column doesn't exist yet.
-   */
   async markMessageDelivered(messageId: string): Promise<void> {
     if (!isValidUUID(messageId)) return;
-    // Try via API route (service role — bypasses RLS)
-    try {
-      await fetch(getApiUrl("/api/messages"), {
-        method: "POST",
-        headers: { "Content-Type": "application/json" },
-        body: JSON.stringify({ action: "update_status", messageId, status: "delivered" })
-      });
-    } catch {}
-    // Also try direct Supabase (works if RLS policies allow receiver to update)
-    try {
-      await supabase
-        .from("messages")
-        .update({ status: "delivered" })
-        .eq("id", messageId)
-        .eq("is_read", false); // Only update if not already read
-    } catch {}
+    await supabase.rpc("loop_message_receipt", {
+      receipt_status: "delivered",
+      message_id: messageId,
+    });
   },
 
-
   async getTotalUnreadCount(): Promise<number> {
-    const user = await this.getActiveUser();
-    if (!user) return 0;
-
-    // Fallback: local messages (only visible on same device)
-    const localMsgs = getLocalMessages();
-    return localMsgs.filter(m => m.receiverId === user.id && !m.isRead).length;
+    const userId = await getSignedInUserId();
+    if (!userId) return 0;
+    const { count } = await supabase.from("messages").select("id", { count: "exact", head: true })
+      .eq("receiverId", userId).not("isRead", "is", true);
+    return count ?? 0;
   },
 
   // =================== NOTIFICATIONS SYSTEM ===================

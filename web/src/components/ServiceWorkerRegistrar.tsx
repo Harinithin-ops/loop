@@ -1,28 +1,37 @@
 "use client";
 
 import { useEffect } from "react";
-import { registerServiceWorker } from "@/app/utils/pushService";
+import { getNotificationPermission, isPushSupported, registerServiceWorker, requestPushPermission } from "@/app/utils/pushService";
+import { supabase } from "@/app/utils/supabase";
 
-/**
- * ServiceWorkerRegistrar
- * A zero-render client component that registers the Loop service worker
- * (/sw.js) on mount so Web Push notifications are available site-wide.
- * Placed in layout.tsx so it runs on every page load.
- */
 export default function ServiceWorkerRegistrar() {
   useEffect(() => {
-    // Only register in production-like environments (HTTPS or localhost)
-    if (typeof window === "undefined") return;
-    const proto = window.location.protocol;
-    const host = window.location.hostname;
-    const isLocalhost = host === "localhost" || host === "127.0.0.1";
-    const isHttps = proto === "https:";
-    if (!isLocalhost && !isHttps) return; // Skip capacitor:// / file:// WebViews
+    if (!isPushSupported() || !window.isSecureContext) return;
+    let active = true;
 
-    registerServiceWorker().catch(() => {
-      // Non-critical — app works fine without SW
+    const restoreSubscription = async () => {
+      if (getNotificationPermission() !== "granted") return;
+      const { data: { session } } = await supabase.auth.getSession();
+      if (active && session) await requestPushPermission(session.user.id);
+    };
+    const onWorkerMessage = (event: MessageEvent) => {
+      if (event.data?.type === "loop_push_subscription_changed") void restoreSubscription();
+    };
+
+    void registerServiceWorker();
+    const { data: { subscription } } = supabase.auth.onAuthStateChange((event) => {
+      if (event === "INITIAL_SESSION" || event === "SIGNED_IN") {
+        setTimeout(() => { if (active) void restoreSubscription(); }, 0);
+      }
     });
+    navigator.serviceWorker.addEventListener("message", onWorkerMessage);
+
+    return () => {
+      active = false;
+      subscription.unsubscribe();
+      navigator.serviceWorker.removeEventListener("message", onWorkerMessage);
+    };
   }, []);
 
-  return null; // renders nothing
+  return null;
 }

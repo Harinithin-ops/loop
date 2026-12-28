@@ -4,9 +4,39 @@ import { detectToxicity } from '../services/ai/toxicity';
 import { translateText } from '../services/ai/translation';
 import { generateImageCaption } from '../services/ai/caption';
 import { rankFeed } from '../services/ai/recommendation';
-import { PubSub } from 'graphql-subscriptions';
+import { GraphQLError, type GraphQLResolveInfo } from 'graphql';
+import { PubSub, withFilter } from 'graphql-subscriptions';
 
 const pubsub = new PubSub();
+
+type AuthContext = { authToken?: unknown };
+
+async function requireUserId({ authToken }: AuthContext): Promise<string> {
+  const token = typeof authToken === "string" ? authToken.match(/^Bearer ([^\s]+)$/i)?.[1] : undefined;
+  if (!token) throw new GraphQLError("Authentication required", { extensions: { code: "UNAUTHENTICATED" } });
+
+  const url = process.env.SUPABASE_URL || process.env.NEXT_PUBLIC_SUPABASE_URL;
+  const key = process.env.SUPABASE_ANON_KEY || process.env.NEXT_PUBLIC_SUPABASE_ANON_KEY;
+  if (!url || !key) throw new GraphQLError("Authentication unavailable");
+
+  const response = await fetch(new URL("/auth/v1/user", url), {
+    headers: { apikey: key, Authorization: `Bearer ${token}` },
+    signal: AbortSignal.timeout(5000),
+  });
+  if (response.ok) {
+    const user = await response.json() as { id?: string };
+    if (user.id) return user.id;
+  }
+  throw new GraphQLError("Authentication required", { extensions: { code: "UNAUTHENTICATED" } });
+}
+
+function forbidden(): never {
+  throw new GraphQLError("Forbidden", { extensions: { code: "FORBIDDEN" } });
+}
+
+async function isChatMember(chatId: string, userId: string) {
+  return !!await prisma.chatMember.findFirst({ where: { chatId, userId }, select: { userId: true } });
+}
 
 export const resolvers = {
   Query: {
@@ -73,7 +103,8 @@ export const resolvers = {
         orderBy: { createdAt: 'asc' }
       });
     },
-    chats: async (_: any, { userId }: { userId: string }) => {
+    chats: async (_: unknown, { userId }: { userId: string }, context: AuthContext) => {
+      if (userId !== await requireUserId(context)) forbidden();
       return await prisma.chat.findMany({
         where: { members: { some: { userId } } },
         include: { members: true, messages: { orderBy: { createdAt: 'desc' }, take: 1 } }
@@ -137,16 +168,16 @@ export const resolvers = {
       pubsub.publish('COMMENT_ADDED', { commentAdded: newComment });
       return newComment;
     },
-    sendMessage: async (_: any, { senderId, chatId, content }: any) => {
-      const newMessage = await prisma.message.create({
-        data: {
-          senderId,
-          chatId,
-          content
-        }
-      });
-      
-      pubsub.publish('MESSAGE_SENT', { messageSent: newMessage });
+    sendMessage: async (_: unknown, { senderId, chatId, content }: { senderId: string; chatId: string; content: string }, context: AuthContext) => {
+      const actor = await requireUserId(context);
+      if (senderId !== actor) forbidden();
+      const newMessage = await prisma.$transaction(async tx => {
+        const member = await tx.chatMember.findFirst({ where: { chatId, userId: actor }, select: { userId: true } });
+        if (!member) forbidden();
+        return tx.message.create({ data: { senderId: actor, chatId, content } });
+      }, { isolationLevel: "Serializable" });
+
+      pubsub.publish(`MESSAGE_SENT:${chatId}`, { messageSent: newMessage });
       return newMessage;
     },
     generateImageCaptionBase64: async (_: any, { imageBufferBase64 }: { imageBufferBase64: string }) => {
@@ -157,7 +188,19 @@ export const resolvers = {
 
   Subscription: {
     messageSent: {
-      subscribe: () => pubsub.asyncIterableIterator(['MESSAGE_SENT'])
+      subscribe: async (parent: unknown, args: { chatId: string }, context: AuthContext, info: GraphQLResolveInfo) => {
+        const userId = await requireUserId(context);
+        if (!await isChatMember(args.chatId, userId)) forbidden();
+
+        const subscribe = withFilter(
+          () => pubsub.asyncIterableIterator([`MESSAGE_SENT:${args.chatId}`]),
+          async (payload) => {
+            if (payload?.messageSent?.chatId !== args.chatId) return false;
+            return userId === await requireUserId(context) && await isChatMember(args.chatId, userId);
+          }
+        );
+        return subscribe(parent, args, context, info);
+      }
     },
     commentAdded: {
       subscribe: () => pubsub.asyncIterableIterator(['COMMENT_ADDED'])
@@ -182,6 +225,9 @@ export const resolvers = {
     sender: async (parent: any) => await prisma.user.findUnique({ where: { id: parent.senderId } })
   },
   Chat: {
-    messages: async (parent: any) => await prisma.message.findMany({ where: { chatId: parent.id }, orderBy: { createdAt: 'asc' } })
+    messages: async (parent: { id: string }, _: unknown, context: AuthContext) => {
+      if (!await isChatMember(parent.id, await requireUserId(context))) forbidden();
+      return prisma.message.findMany({ where: { chatId: parent.id }, orderBy: { createdAt: 'asc' } });
+    }
   }
 };

@@ -62,18 +62,9 @@ self.addEventListener("notificationclick", (event) => {
   );
 });
 
-// ── Push subscription change ──────────────────────────────────
+// The signed-in page renews the subscription with its current session.
 self.addEventListener("pushsubscriptionchange", (event) => {
-  // Re-subscribe and update backend when subscription expires/changes
-  event.waitUntil(
-    self.registration.pushManager
-      .subscribe({ userVisibleOnly: true })
-      .then((subscription) => {
-        return fetch("/api/push/subscribe", {
-          method: "POST",
-          headers: { "Content-Type": "application/json" },
-          body: JSON.stringify({ subscription, resubscribe: true }),
-        });
-      })
-  );
+  event.waitUntil(clients.matchAll({ type: "window", includeUncontrolled: true }).then((windows) => {
+    for (const client of windows) client.postMessage({ type: "loop_push_subscription_changed" });
+  }));
 });

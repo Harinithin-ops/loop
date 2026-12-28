@@ -33,15 +33,12 @@ export default function UserProfileScreen() {
     if (!profile || !currentUserId) return;
     setFollowLoading(true);
     if (followStatus === "none") {
-      await dbService.sendFollowRequest(profile.id);
-      setFollowStatus("pending");
+      if (await dbService.sendFollowRequest(profile.id)) setFollowStatus(await dbService.getFollowStatus(profile.id));
     } else if (followStatus === "pending") {
-      await dbService.cancelFollowRequest(profile.id);
-      setFollowStatus("none");
+      if (await dbService.cancelFollowRequest(profile.id)) setFollowStatus(await dbService.getFollowStatus(profile.id));
     } else if (followStatus === "following") {
       const performUnfollow = async () => {
-        await dbService.unfollowUser(profile.id);
-        setFollowStatus("none");
+        if (await dbService.unfollowUser(profile.id)) setFollowStatus("none");
       };
 
       if (Platform.OS === "web") {

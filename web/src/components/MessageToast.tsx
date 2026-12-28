@@ -59,7 +59,7 @@ export default function MessageToast() {
     [isOnMessages, dismissToast]
   );
 
-  // Listen for the custom window event fired by dbService.sendMessage()
+  // Navbar dispatches this only after an authorized message read.
   useEffect(() => {
     const handler = (e: Event) => {
       const detail = (e as CustomEvent).detail as {

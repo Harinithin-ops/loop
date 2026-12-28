@@ -105,13 +105,11 @@ export default function UserClientPage() {
 
     try {
       if (followStatus === "none") {
-        await dbService.sendFollowRequest(profile.id);
-        setFollowStatus("pending");
+        if (await dbService.sendFollowRequest(profile.id)) setFollowStatus(await dbService.getFollowStatus(profile.id));
       } else if (followStatus === "pending") {
-        await dbService.cancelFollowRequest(profile.id);
-        setFollowStatus("none");
+        if (await dbService.cancelFollowRequest(profile.id)) setFollowStatus(await dbService.getFollowStatus(profile.id));
       } else if (followStatus === "following") {
-        await dbService.unfollowUser(profile.id);
+        if (!await dbService.unfollowUser(profile.id)) return;
         setFollowStatus("none");
         setProfile((p) =>
           p ? { ...p, followerCount: Math.max(0, p.followerCount - 1) } : p

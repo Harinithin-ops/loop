@@ -14,9 +14,7 @@ DROP POLICY IF EXISTS "Allow public update on profiles" ON public.profiles;
 DROP POLICY IF EXISTS "Allow public delete on profiles" ON public.profiles;
 
 CREATE POLICY "Allow public read on profiles" ON public.profiles FOR SELECT TO public USING (true);
-CREATE POLICY "Allow public insert on profiles" ON public.profiles FOR INSERT TO public WITH CHECK (true);
-CREATE POLICY "Allow public update on profiles" ON public.profiles FOR UPDATE TO public USING (true);
-CREATE POLICY "Allow public delete on profiles" ON public.profiles FOR DELETE TO public USING (true);
+-- Profile write policies are managed by supabase_messages_fix.sql.
 
 -- ==========================================
 -- 2. POSTS TABLE POLICIES
