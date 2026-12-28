@@ -14,7 +14,8 @@ $$;
 CREATE TABLE public.profiles (
   id uuid PRIMARY KEY, full_name text, username text, avatar_url text, bio text, gmail text
 );
-CREATE TABLE public.posts (id uuid PRIMARY KEY, "authorId" uuid, "createdAt" timestamptz DEFAULT now());
+-- Live installations use text post IDs; reels retain UUID coverage.
+CREATE TABLE public.posts (id text PRIMARY KEY, "authorId" uuid, "createdAt" timestamptz DEFAULT now());
 CREATE TABLE public.stories (
   id uuid PRIMARY KEY, "userId" uuid, "createdAt" timestamptz DEFAULT now(),
   "expiresAt" timestamptz, "mediaUrl" text

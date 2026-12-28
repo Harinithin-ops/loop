@@ -21,11 +21,11 @@ BEGIN
     RAISE EXCEPTION 'Pre-connection message allowed';
   EXCEPTION WHEN insufficient_privilege THEN NULL; END;
   INSERT INTO public.posts (id,"authorId")
-  VALUES ('00000000-0000-0000-0000-000000000100','00000000-0000-0000-0000-000000000001');
+  VALUES ('legacy-post-fixture','00000000-0000-0000-0000-000000000001');
   INSERT INTO public.post_reactions (item_id,user_id)
-  VALUES ('00000000-0000-0000-0000-000000000100','00000000-0000-0000-0000-000000000001');
+  VALUES ('legacy-post-fixture','00000000-0000-0000-0000-000000000001');
   INSERT INTO public.post_comments (post_id,author_id,content)
-  VALUES ('00000000-0000-0000-0000-000000000100','00000000-0000-0000-0000-000000000001','fixture comment');
+  VALUES ('legacy-post-fixture','00000000-0000-0000-0000-000000000001','fixture comment');
 END
 $alice$;
 
@@ -44,7 +44,7 @@ BEGIN
   UPDATE public.posts SET "authorId" = '00000000-0000-0000-0000-000000000002';
   GET DIAGNOSTICS count_rows = ROW_COUNT;
   IF count_rows <> 0 THEN RAISE EXCEPTION 'Non-owner could modify post'; END IF;
-  IF (SELECT likes FROM public.loop_reaction_counts('post', ARRAY['00000000-0000-0000-0000-000000000100'::uuid])) <> 1
+  IF (SELECT likes FROM public.loop_reaction_counts('post', ARRAY['legacy-post-fixture'::text])) <> 1
     THEN RAISE EXCEPTION 'Reaction not shared'; END IF;
   IF (SELECT count(*) FROM public.post_comments) <> 1 THEN RAISE EXCEPTION 'Comment not shared'; END IF;
   FOR attempt IN 1..13 LOOP
@@ -90,7 +90,7 @@ BEGIN
     THEN RAISE EXCEPTION 'Outsider can see a private conversation'; END IF;
   BEGIN
     INSERT INTO public.post_comments (post_id,author_id,content)
-    VALUES ('00000000-0000-0000-0000-000000000100','00000000-0000-0000-0000-000000000001','spoof');
+    VALUES ('legacy-post-fixture','00000000-0000-0000-0000-000000000001','spoof');
     RAISE EXCEPTION 'Comment impersonation allowed';
   EXCEPTION WHEN insufficient_privilege THEN NULL; END;
 END

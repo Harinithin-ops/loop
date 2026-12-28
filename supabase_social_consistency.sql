@@ -194,13 +194,21 @@ BEGIN
 END
 $function$;
 
-CREATE TABLE IF NOT EXISTS public.post_comments (
+-- Match existing installations, which may use text or UUID content IDs.
+DO $comments$
+DECLARE content_id_type text;
+BEGIN
+  SELECT format_type(atttypid, atttypmod) INTO STRICT content_id_type
+    FROM pg_attribute WHERE attrelid = 'public.posts'::regclass AND attname = 'id' AND NOT attisdropped;
+  EXECUTE format('CREATE TABLE IF NOT EXISTS public.post_comments (
   id uuid PRIMARY KEY DEFAULT gen_random_uuid(),
-  post_id uuid NOT NULL REFERENCES public.posts(id) ON DELETE CASCADE,
+  post_id %s NOT NULL REFERENCES public.posts(id) ON DELETE CASCADE,
   author_id uuid NOT NULL REFERENCES public.profiles(id) ON DELETE CASCADE,
   content text NOT NULL CHECK (length(btrim(content)) BETWEEN 1 AND 2000),
   created_at timestamptz NOT NULL DEFAULT now()
-);
+)', content_id_type);
+END
+$comments$;
 CREATE INDEX IF NOT EXISTS loop_comments_page_idx ON public.post_comments(post_id, created_at DESC, id DESC);
 ALTER TABLE public.post_comments ENABLE ROW LEVEL SECURITY;
 REVOKE ALL ON public.post_comments FROM PUBLIC, anon, authenticated;
@@ -213,14 +221,16 @@ CREATE POLICY loop_comments_add ON public.post_comments FOR INSERT TO authentica
   WITH CHECK (author_id = (SELECT auth.uid()));
 
 DO $reactions$
-DECLARE subject text;
+DECLARE subject text; content_id_type text;
 BEGIN
   FOREACH subject IN ARRAY ARRAY['post','reel'] LOOP
+    SELECT format_type(atttypid, atttypmod) INTO STRICT content_id_type
+      FROM pg_attribute WHERE attrelid = ('public.' || subject || 's')::regclass AND attname = 'id' AND NOT attisdropped;
     EXECUTE format('CREATE TABLE IF NOT EXISTS public.%1$I (
-      item_id uuid NOT NULL REFERENCES public.%2$I(id) ON DELETE CASCADE,
+      item_id %3$s NOT NULL REFERENCES public.%2$I(id) ON DELETE CASCADE,
       user_id uuid NOT NULL REFERENCES public.profiles(id) ON DELETE CASCADE,
       PRIMARY KEY(item_id, user_id)
-    )', subject || '_reactions', subject || 's');
+    )', subject || '_reactions', subject || 's', content_id_type);
     EXECUTE format('ALTER TABLE public.%I ENABLE ROW LEVEL SECURITY', subject || '_reactions');
     EXECUTE format('REVOKE ALL ON public.%I FROM PUBLIC, anon, authenticated', subject || '_reactions');
     EXECUTE format('GRANT SELECT, INSERT, DELETE ON public.%I TO authenticated', subject || '_reactions');
@@ -231,23 +241,24 @@ BEGIN
 END
 $reactions$;
 
-CREATE OR REPLACE FUNCTION public.loop_reaction_counts(item_type text, item_ids uuid[])
-RETURNS TABLE (item_id uuid, likes bigint, liked boolean)
+DROP FUNCTION IF EXISTS public.loop_reaction_counts(text,uuid[]);
+CREATE OR REPLACE FUNCTION public.loop_reaction_counts(item_type text, item_ids text[])
+RETURNS TABLE (item_id text, likes bigint, liked boolean)
 LANGUAGE plpgsql STABLE SECURITY DEFINER SET search_path = '' AS $function$
 BEGIN
   IF coalesce(cardinality(item_ids), 0) > 100 THEN RAISE invalid_parameter_value; END IF;
   IF item_type = 'post' THEN
-    RETURN QUERY SELECT r.item_id, count(*), coalesce(bool_or(r.user_id = auth.uid()), false)
-      FROM public.post_reactions r WHERE r.item_id = ANY(item_ids) GROUP BY r.item_id;
+    RETURN QUERY SELECT r.item_id::text, count(*), coalesce(bool_or(r.user_id = auth.uid()), false)
+      FROM public.post_reactions r WHERE r.item_id::text = ANY(item_ids) GROUP BY r.item_id;
   ELSIF item_type = 'reel' THEN
-    RETURN QUERY SELECT r.item_id, count(*), coalesce(bool_or(r.user_id = auth.uid()), false)
-      FROM public.reel_reactions r WHERE r.item_id = ANY(item_ids) GROUP BY r.item_id;
+    RETURN QUERY SELECT r.item_id::text, count(*), coalesce(bool_or(r.user_id = auth.uid()), false)
+      FROM public.reel_reactions r WHERE r.item_id::text = ANY(item_ids) GROUP BY r.item_id;
   ELSE RAISE invalid_parameter_value;
   END IF;
 END
 $function$;
-REVOKE ALL ON FUNCTION public.loop_reaction_counts(text,uuid[]) FROM PUBLIC;
-GRANT EXECUTE ON FUNCTION public.loop_reaction_counts(text,uuid[]) TO anon, authenticated;
+REVOKE ALL ON FUNCTION public.loop_reaction_counts(text,text[]) FROM PUBLIC;
+GRANT EXECUTE ON FUNCTION public.loop_reaction_counts(text,text[]) TO anon, authenticated;
 
 -- New story uploads are private. Signed URLs are capped at the remaining story lifetime.
 INSERT INTO storage.buckets(id, name, public) VALUES ('story-media', 'story-media', false)
